@@ -1,0 +1,232 @@
+type IndicatorManual = {
+  id: string;
+  title: string;
+  subtitle: string;
+  status: "已接入" | "即将接入";
+  essence: string;
+  why: string;
+  howToRead: string[];
+  caution: string;
+  systemUsage: string;
+  illustration: "macd" | "kdj" | "boll";
+};
+
+const indicatorManuals: IndicatorManual[] = [
+  {
+    id: "macd",
+    title: "MACD 指标",
+    subtitle: "趋势动能：看短期趋势是否正在强过长期趋势",
+    status: "已接入",
+    essence:
+      "MACD 的本质是两条指数均线之间的速度差。DIFF 看短期均线和长期均线的距离，DEA 是 DIFF 的平滑线，红绿柱则把两者的差值可视化。",
+    why:
+      "价格上涨本身不等于趋势变强，真正值得关注的是短期价格重心是否持续快于长期价格重心。MACD 把这种“趋势加速度”压缩成 DIFF、DEA 和柱体，方便观察趋势从弱到强、从强转弱的过程。",
+    howToRead: [
+      "DIFF 上穿 DEA 是金叉，说明短期动能开始强于平滑后的趋势基准。",
+      "DIFF 下穿 DEA 是死叉，说明短期动能转弱。",
+      "零轴上方更偏多头环境，零轴下方更偏空头环境。",
+      "价格创新低但 MACD 低点抬高，可能出现底背离；价格创新高但 MACD 高点降低，可能出现顶背离。",
+    ],
+    caution:
+      "MACD 更适合看趋势和动能变化，在横盘震荡里容易频繁金叉死叉。不要只因为金叉就买，也要结合价格结构、成交量和大盘环境。",
+    systemUsage:
+      "当前系统已支持 MACD 多周期计算、金叉死叉、零轴位置、背离筛选和详情页副图标记。",
+    illustration: "macd",
+  },
+  {
+    id: "kdj",
+    title: "KDJ 指标",
+    subtitle: "短期摆动：看价格在最近区间里偏强还是偏弱",
+    status: "已接入",
+    essence:
+      "KDJ 的本质是把当前收盘价放回最近一段高低价区间里观察：越靠近区间高位，短期越热；越靠近区间低位，短期越冷。J 线比 K、D 更敏感，容易提前放大短线情绪。",
+    why:
+      "很多短线波动不是趋势改变，而是价格在近期区间里的情绪摆动。KDJ 用区间位置衡量这种摆动，所以它能帮助我们识别短期过热、过冷和反弹尝试。",
+    howToRead: [
+      "K 线上穿 D 线是金叉，说明短线从弱转强。",
+      "K 线下穿 D 线是死叉，说明短线从强转弱。",
+      "J>100 表示短期偏热，J<0 表示短期偏冷。",
+      "20 附近偏超卖，80 附近偏超买，但超买不等于马上跌，超卖也不等于马上涨。",
+    ],
+    caution:
+      "KDJ 很灵敏，优点是反应快，缺点也是反应太快。强趋势中，KDJ 可以长时间处在高位或低位，单独使用容易过早判断反转。",
+    systemUsage:
+      "当前系统已支持 KDJ 多周期计算、金叉死叉、J 值冷热标签，并在详情页作为 MACD 之后的辅助确认指标。",
+    illustration: "kdj",
+  },
+  {
+    id: "boll",
+    title: "布林线 BOLL",
+    subtitle: "波动通道：看价格相对均值是否偏离太远",
+    status: "即将接入",
+    essence:
+      "布林线的本质是一条中轨均线加上下两条波动边界。中轨代表近期价格重心，上下轨通常由标准差计算，代表价格围绕均值波动的正常范围。",
+    why:
+      "价格不会永远贴着均值走，也不会无限偏离均值。布林线把“均值”和“波动范围”画在同一张图上，因此能同时观察趋势方向、波动放大和价格是否过度偏离。",
+    howToRead: [
+      "价格沿中轨上方运行，说明结构偏强；长期在中轨下方运行，说明结构偏弱。",
+      "通道收口代表波动变小，市场可能在蓄势。",
+      "通道开口代表波动放大，可能进入趋势加速阶段。",
+      "触碰上轨不必然卖出，触碰下轨也不必然买入，关键要看是否放量突破或快速回归。",
+    ],
+    caution:
+      "布林线不是支撑压力的绝对边界。趋势很强时，价格可以长时间贴着上轨或下轨运行；震荡时，轨道又可能频繁被假突破。",
+    systemUsage:
+      "后续系统会接入布林线中轨、上轨、下轨、通道宽度和收口/开口状态，用于筛选波动压缩后的突破机会。",
+    illustration: "boll",
+  },
+];
+
+function ManualIllustration({ type }: { type: IndicatorManual["illustration"] }) {
+  if (type === "macd") return <MacdIllustration />;
+  if (type === "kdj") return <KdjIllustration />;
+  return <BollIllustration />;
+}
+
+function MacdIllustration() {
+  const bars = [18, 26, 20, 10, -8, -22, -28, -16, 8, 20, 30, 24, 12, -6];
+  const xForIndex = (index: number) => 58 + index * 29;
+
+  return (
+    <svg className="indicator-illustration" role="img" aria-label="MACD 指标图示" viewBox="0 0 520 300">
+      <rect width="520" height="300" rx="18" fill="#f8fafc" />
+      <rect x="36" y="28" width="448" height="100" rx="12" fill="#fff" stroke="#dbe4f0" />
+      <rect x="36" y="148" width="448" height="112" rx="12" fill="#fff" stroke="#dbe4f0" />
+      <path d="M58 96 C90 78 118 100 148 76 C180 52 210 72 238 60 C270 48 300 78 328 68 C360 56 398 42 458 50" fill="none" stroke="#3157d5" strokeWidth="4" strokeLinecap="round" opacity="0.72" />
+      <path d="M58 102 C100 94 132 92 166 82 C204 70 234 72 268 70 C310 68 346 62 384 58 C418 54 442 54 458 56" fill="none" stroke="#f59f00" strokeWidth="3" strokeLinecap="round" />
+      <text x="50" y="52" fill="#172033" fontSize="13" fontWeight="700">DIFF 蓝线 与 DEA 黄线</text>
+      <line x1="52" y1="204" x2="468" y2="204" stroke="#94a3b8" strokeDasharray="5 5" />
+      <text x="52" y="194" fill="#687386" fontSize="12">零轴</text>
+      {bars.map((bar, index) => {
+        const x = xForIndex(index);
+        const height = Math.abs(bar);
+        const y = bar > 0 ? 204 - height : 204;
+        return (
+          <rect key={index} x={x} y={y} width="15" height={height} rx="2" fill={bar > 0 ? "#e5484d" : "#16a36f"} />
+        );
+      })}
+      <circle cx="292" cy="68" r="5" fill="#e5484d" />
+      <text x="302" y="73" fill="#b4232a" fontSize="12" fontWeight="700">金叉后红柱放大</text>
+      <text x="52" y="282" fill="#687386" fontSize="12">看法：MACD 不是预测器，它是在告诉你趋势动能正在增强还是减弱。</text>
+    </svg>
+  );
+}
+
+function KdjIllustration() {
+  return (
+    <svg className="indicator-illustration" role="img" aria-label="KDJ 指标图示" viewBox="0 0 520 300">
+      <rect width="520" height="300" rx="18" fill="#f8fafc" />
+      <rect x="38" y="36" width="444" height="206" rx="12" fill="#fff" stroke="#dbe4f0" />
+      <rect x="54" y="60" width="412" height="34" rx="6" fill="#fee2e2" opacity="0.72" />
+      <rect x="54" y="188" width="412" height="34" rx="6" fill="#dcfce7" opacity="0.82" />
+      <line x1="54" y1="94" x2="466" y2="94" stroke="#e5484d" strokeDasharray="6 6" />
+      <line x1="54" y1="188" x2="466" y2="188" stroke="#16a36f" strokeDasharray="6 6" />
+      <text x="408" y="86" fill="#b4232a" fontSize="12" fontWeight="700">80 超买</text>
+      <text x="408" y="214" fill="#08764f" fontSize="12" fontWeight="700">20 超卖</text>
+      <path d="M62 198 C88 176 112 190 140 150 C168 110 196 92 224 124 C252 158 280 204 310 174 C338 142 362 84 394 74 C424 64 442 88 462 70" fill="none" stroke="#1992ff" strokeWidth="4" strokeLinecap="round" />
+      <path d="M62 184 C94 174 126 170 158 146 C190 122 220 122 250 142 C284 164 316 166 348 132 C382 98 420 96 462 90" fill="none" stroke="#f59f00" strokeWidth="3" strokeLinecap="round" />
+      <path d="M62 216 C96 184 122 224 154 140 C184 58 212 66 242 138 C274 222 304 230 334 158 C364 88 386 36 414 54 C442 72 452 132 462 46" fill="none" stroke="#a855f7" strokeWidth="3" strokeLinecap="round" opacity="0.82" />
+      <text x="64" y="58" fill="#172033" fontSize="13" fontWeight="700">K / D / J 三线</text>
+      <text x="52" y="270" fill="#687386" fontSize="12">看法：KDJ 更像短线温度计，J 线越极端，越要警惕情绪过热或过冷。</text>
+    </svg>
+  );
+}
+
+function BollIllustration() {
+  return (
+    <svg className="indicator-illustration" role="img" aria-label="布林线指标图示" viewBox="0 0 520 300">
+      <rect width="520" height="300" rx="18" fill="#f8fafc" />
+      <rect x="36" y="32" width="448" height="210" rx="12" fill="#fff" stroke="#dbe4f0" />
+      <path d="M58 158 C106 116 152 130 196 112 C240 94 284 82 328 92 C372 102 416 74 462 58" fill="none" stroke="#3157d5" strokeWidth="3" strokeLinecap="round" opacity="0.35" />
+      <path d="M58 192 C106 150 152 160 196 142 C240 124 284 112 328 122 C372 132 416 104 462 88" fill="none" stroke="#3157d5" strokeWidth="4" strokeLinecap="round" />
+      <path d="M58 226 C106 184 152 190 196 172 C240 154 284 142 328 152 C372 162 416 134 462 118" fill="none" stroke="#3157d5" strokeWidth="3" strokeLinecap="round" opacity="0.35" />
+      <path d="M58 196 C86 188 110 174 138 184 C168 196 190 152 218 146 C246 140 274 126 302 130 C330 134 356 104 386 96 C416 88 438 82 462 78" fill="none" stroke="#e5484d" strokeWidth="4" strokeLinecap="round" />
+      <circle cx="386" cy="96" r="6" fill="#e5484d" />
+      <text x="396" y="101" fill="#b4232a" fontSize="12" fontWeight="700">触及上轨</text>
+      <text x="58" y="58" fill="#172033" fontSize="13" fontWeight="700">上轨 / 中轨 / 下轨</text>
+      <text x="338" y="216" fill="#687386" fontSize="12">开口变大 = 波动放大</text>
+      <path d="M330 194 L448 124" stroke="#94a3b8" strokeDasharray="4 5" />
+      <text x="52" y="270" fill="#687386" fontSize="12">看法：布林线把均值和波动范围放在一起，重点看通道收缩、开口和价格是否快速回归。</text>
+    </svg>
+  );
+}
+
+export function IndicatorManualPage() {
+  return (
+    <div className="indicator-manual-page">
+      <header className="manual-hero">
+        <div>
+          <p className="page-kicker">MANUAL / INDICATORS</p>
+          <h1>关键指标介绍手册</h1>
+          <p>
+            这页不是让我们机械背“金叉买、死叉卖”，而是把每个指标的本质说清楚：它在测量什么、为什么有用、什么时候容易失真。
+          </p>
+        </div>
+        <aside className="manual-principle-card" aria-label="阅读原则">
+          <strong>阅读原则</strong>
+          <span>先理解市场含义，再看信号结论。</span>
+          <span>单个指标只提供证据，不直接等于买卖点。</span>
+        </aside>
+      </header>
+
+      <section className="manual-index" aria-label="指标目录">
+        {indicatorManuals.map((indicator) => (
+          <a key={indicator.id} href={`#${indicator.id}`}>
+            <span>{indicator.title}</span>
+            <small>{indicator.subtitle}</small>
+          </a>
+        ))}
+      </section>
+
+      <section className="manual-card-grid" aria-label="指标说明">
+        {indicatorManuals.map((indicator) => (
+          <article id={indicator.id} className="manual-card" key={indicator.id}>
+            <div className="manual-card-content">
+              <div className="manual-card-heading">
+                <div>
+                  <span className="manual-status">{indicator.status}</span>
+                  <h2>{indicator.title}</h2>
+                  <p>{indicator.subtitle}</p>
+                </div>
+              </div>
+
+              <dl className="manual-explain-list">
+                <div>
+                  <dt>指标本质</dt>
+                  <dd>{indicator.essence}</dd>
+                </div>
+                <div>
+                  <dt>为什么能说明问题</dt>
+                  <dd>{indicator.why}</dd>
+                </div>
+                <div>
+                  <dt>怎么看</dt>
+                  <dd>
+                    <ul>
+                      {indicator.howToRead.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </div>
+                <div>
+                  <dt>常见误区</dt>
+                  <dd>{indicator.caution}</dd>
+                </div>
+                <div>
+                  <dt>系统中怎么用</dt>
+                  <dd>{indicator.systemUsage}</dd>
+                </div>
+              </dl>
+            </div>
+            <div className="manual-visual-panel">
+              <ManualIllustration type={indicator.illustration} />
+            </div>
+          </article>
+        ))}
+      </section>
+
+      <p className="manual-disclaimer">技术指标仅用于辅助分析，不构成投资建议。真正的交易判断需要结合行情环境、个股基本面、风险承受能力和仓位管理。</p>
+    </div>
+  );
+}
