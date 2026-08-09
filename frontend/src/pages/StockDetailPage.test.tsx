@@ -125,14 +125,28 @@ test("详情页展示 MACD 结果并把日线指标传给 K 线副图", async ()
 });
 
 test("详情页加载两类布林指标，主图可互斥切换且右侧分别展示标签", async () => {
+  vi.mocked(marketApi.getBollIndicator).mockResolvedValue({
+    ...bollIndicatorFixture,
+    tags: [
+      { tag_type: "lower_reclaim", tag_time: "2026-07-30T15:00:00+08:00", is_intraday: false, recent_days: 3, quality: "ok" },
+      { tag_type: "walk_upper", tag_time: "2026-08-02T15:00:00+08:00", is_intraday: false, recent_days: 2, quality: "ok" },
+      { tag_type: "upward_expansion", tag_time: "2026-08-03T15:00:00+08:00", is_intraday: false, recent_days: 1, quality: "ok" },
+      { tag_type: "upper_breakout", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" },
+    ],
+  });
   renderDetail();
 
   expect(await screen.findByText("BOLL 指标 · 日K")).toBeInTheDocument();
   expect(screen.getByText("BBIBOLL 指标 · 日K")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "显示 BOLL" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("boll:above_upper:bullish");
-  expect(screen.getByRole("group", { name: "BOLL 标签" })).toHaveTextContent("上轨突破");
-  expect(screen.getByRole("group", { name: "BOLL 标签" })).toHaveTextContent("向上扩张");
+  const bollGroup = screen.getByRole("group", { name: "BOLL 标签" });
+  expect(bollGroup).toHaveTextContent("上轨突破");
+  expect(bollGroup).toHaveTextContent("向上扩张");
+  expect(bollGroup).toHaveTextContent("沿上轨运行");
+  expect(bollGroup).toHaveTextContent("已确认");
+  expect(bollGroup).not.toHaveTextContent("收回下轨内");
+  expect(bollGroup.querySelectorAll(".indicator-event-tag")).toHaveLength(3);
   expect(screen.getByRole("group", { name: "BBIBOLL 标签" })).toHaveTextContent("收口中轨上阳线");
   expect(screen.getByRole("group", { name: "BBIBOLL 标签" })).toHaveTextContent("多头结构");
 

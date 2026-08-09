@@ -262,11 +262,14 @@ function tooltipContent(
   dataIndex: number,
   macd?: MacdIndicator | null,
   kdj?: KdjIndicator | null,
+  band?: BollIndicator | BbiBollIndicator | null,
+  bandName: "BOLL" | "BBIBOLL" = "BOLL",
 ) {
   const bar = series.items[dataIndex];
   if (!bar) return "暂无 K 线数据";
   const macdPoint = macd?.items.find((item) => sameBarTime(item.bar_time, bar.bar_time));
   const kdjPoint = kdj?.items.find((item) => sameBarTime(item.bar_time, bar.bar_time));
+  const bandPoint = band?.items.find((item) => sameBarTime(item.bar_time, bar.bar_time));
   const divergences = series.period === "1d"
     ? macd?.divergences.filter((event) => relatedDivergenceTime(event, bar.bar_time)) ?? []
     : [];
@@ -284,6 +287,12 @@ function tooltipContent(
       : null,
     kdjPoint
       ? `${kdjZoneLabel(kdjPoint.current_zone)}　${kdjSignalZoneLabel(kdjPoint.signal_zone)}${kdjSignalLabel(kdjPoint.signal_type)}　${kdjPoint.is_intraday ? "盘中动态" : "已确认"}`
+      : null,
+    bandPoint
+      ? `${bandName} UP ${formatMarketNumber(bandPoint.upper)}　MID ${formatMarketNumber(bandPoint.middle)}　LOW ${formatMarketNumber(bandPoint.lower)}`
+      : null,
+    bandPoint
+      ? `%B ${formatMarketNumber(bandPoint.percent_b)}　带宽 ${formatMarketNumber(bandPoint.bandwidth)}`
       : null,
     ...divergences.flatMap((event) => divergenceTooltipContent(event)),
     bar.is_complete ? "已完成" : "动态柱",
@@ -519,7 +528,14 @@ export function buildKlineOption(
       formatter: (params: unknown) => {
         const items = Array.isArray(params) ? params : [params];
         const first = items[0] as { dataIndex?: number } | undefined;
-        return tooltipContent(series, first?.dataIndex ?? -1, activeMacd, activeKdj);
+        return tooltipContent(
+          series,
+          first?.dataIndex ?? -1,
+          activeMacd,
+          activeKdj,
+          activeBand,
+          bandPrefix,
+        );
       },
     },
     grid: hasMacd && hasKdj

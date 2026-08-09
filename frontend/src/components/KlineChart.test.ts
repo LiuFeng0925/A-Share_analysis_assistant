@@ -62,6 +62,12 @@ describe("KlineChart", () => {
     ]));
     expect(bollSeries.map((item) => item.name)).not.toContain("BBIBOLL 中轨");
     expect(bollSeries.find((item) => item.name === "BOLL 中轨")?.yAxisIndex).toBe(0);
+    const bollTooltip = (bollOption.tooltip as {
+      formatter: (params: Array<{ dataIndex: number }>) => string;
+    }).formatter([{ dataIndex: 0 }]);
+    expect(bollTooltip).toContain("BOLL UP 1,338.00");
+    expect(bollTooltip).toContain("MID 1,318.00");
+    expect(bollTooltip).toContain("%B 1.20");
 
     const bbiBollOption = buildKlineOption(
       dailyBarsFixture,

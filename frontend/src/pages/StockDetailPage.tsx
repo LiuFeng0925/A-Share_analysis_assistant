@@ -195,6 +195,28 @@ function bbiStructureLabel(value: BbiBollIndicator["summary"]["structure"] | und
   return "结构不明确";
 }
 
+function bandRunStateLabel(value: BollIndicator["summary"]["run_state"] | undefined) {
+  if (value === "upper") return "沿上轨运行";
+  if (value === "lower") return "沿下轨运行";
+  return "普通运行";
+}
+
+function bbiDirectionLabel(value: BbiBollIndicator["summary"]["middle_direction"] | undefined) {
+  if (value === "rising") return "BBI 中轨向上";
+  if (value === "falling") return "BBI 中轨向下";
+  return "BBI 中轨方向不明确";
+}
+
+function latestDistinctBandTags<T extends BollIndicator["tags"][number]>(tags: T[]) {
+  const latestByType = new Map<string, T>();
+  [...tags]
+    .sort((left, right) => right.tag_time.localeCompare(left.tag_time))
+    .forEach((tag) => {
+      if (!latestByType.has(tag.tag_type)) latestByType.set(tag.tag_type, tag);
+    });
+  return [...latestByType.values()].slice(0, 3);
+}
+
 function initialBandOverlay(): BandOverlay {
   const saved = window.sessionStorage.getItem(BAND_OVERLAY_STORAGE_KEY);
   return saved === "boll" || saved === "bbiboll" || saved === "none" ? saved : "boll";
@@ -786,6 +808,8 @@ export function StockDetailPage() {
   const matchingBbiBoll = bbiBoll?.period === selectedPeriod.period ? bbiBoll : null;
   const chartBbiBoll = visibleBars && matchingBbiBoll?.period === visibleBars.period ? matchingBbiBoll : null;
   const bbiBollSummary = matchingBbiBoll?.summary;
+  const bollRecentTags = latestDistinctBandTags(matchingBoll?.tags ?? []);
+  const bbiBollRecentTags = latestDistinctBandTags(matchingBbiBoll?.tags ?? []);
   const kdjSignalPoint = matchingKdj?.items.find(
     (item) => item.bar_time === kdjSummary?.signal_time,
   );
@@ -1070,10 +1094,11 @@ export function StockDetailPage() {
               <div className="indicator-result-tags">
                 <strong className="indicator-tag is-neutral">{bandPositionLabel(bollSummary.position)}</strong>
                 <strong className="indicator-tag is-neutral">{bandVolatilityLabel(bollSummary.volatility)}</strong>
-                {matchingBoll.tags.map((tag) => (
+                <strong className="indicator-tag is-neutral">{bandRunStateLabel(bollSummary.run_state)}</strong>
+                {bollRecentTags.map((tag) => (
                   <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
                     <strong className="indicator-tag is-neutral">{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
-                    <small>{formatShanghaiDateTime(tag.tag_time)}</small>
+                    <small>{formatShanghaiDateTime(tag.tag_time)} · {tag.is_intraday ? "盘中动态" : "已确认"}</small>
                   </span>
                 ))}
               </div>
@@ -1102,12 +1127,14 @@ export function StockDetailPage() {
               <span>BBIBOLL 标签</span>
               <div className="indicator-result-tags">
                 <strong className="indicator-tag is-neutral">{bandPositionLabel(bbiBollSummary.position)}</strong>
+                <strong className="indicator-tag is-neutral">{bbiDirectionLabel(bbiBollSummary.middle_direction)}</strong>
                 <strong className="indicator-tag is-neutral">{bbiStructureLabel(bbiBollSummary.structure)}</strong>
                 <strong className="indicator-tag is-neutral">{bandVolatilityLabel(bbiBollSummary.volatility)}</strong>
-                {matchingBbiBoll.tags.map((tag) => (
+                <strong className="indicator-tag is-neutral">{bandRunStateLabel(bbiBollSummary.run_state)}</strong>
+                {bbiBollRecentTags.map((tag) => (
                   <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
                     <strong className="indicator-tag is-neutral">{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
-                    <small>{formatShanghaiDateTime(tag.tag_time)}</small>
+                    <small>{formatShanghaiDateTime(tag.tag_time)} · {tag.is_intraday ? "盘中动态" : "已确认"}</small>
                   </span>
                 ))}
               </div>
