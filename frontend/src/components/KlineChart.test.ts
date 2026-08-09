@@ -196,7 +196,7 @@ describe("KlineChart", () => {
     expect(diffMarks).toBeUndefined();
     expect(diffLines?.map((line) => line.label.formatter)).toEqual(expect.arrayContaining([
       "前低1/前高1\n08-01",
-      "前低2/背离低点/确认/前高2/背离高点/金叉\n08-04",
+      "前低2/背离低点/底背离确认/前高2/背离高点/顶背离确认/金叉\n08-04",
     ]));
     const priceMarkNames = priceMarks?.map((mark) => mark.name) ?? [];
     expect(priceMarkNames).not.toEqual(expect.arrayContaining([

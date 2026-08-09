@@ -334,7 +334,7 @@ function buildDiffEventLines(events: MacdDivergence[], categories: string[]): Ve
         ? [{
             name: `${directionName}DIFF确认`,
             time: confirmationTime,
-            label: "确认",
+            label: `${directionName}确认`,
             direction: event.direction,
           }]
         : []),
