@@ -65,6 +65,23 @@ const BOLL_TAG_LABELS: Record<string, string> = {
   continue_below_lower: "连续处于下轨外",
 };
 
+const BULLISH_BAND_VALUES = new Set([
+  "upward_expansion", "upper", "bullish", "rising",
+  "upper_breakout", "lower_reclaim", "walk_upper", "lower_touch_reclaim",
+  "squeeze_bullish_above", "uptrend_upper_breakout", "downtrend_lower_reclaim", "continue_above_upper",
+]);
+const BEARISH_BAND_VALUES = new Set([
+  "downward_expansion", "lower", "bearish", "falling",
+  "lower_breakdown", "upper_reentry", "walk_lower", "upper_touch_reject",
+  "squeeze_bearish_below", "downtrend_lower_breakdown", "uptrend_upper_reentry", "continue_below_lower",
+]);
+
+function bandTone(value: string | null | undefined) {
+  if (value && BULLISH_BAND_VALUES.has(value)) return "is-golden";
+  if (value && BEARISH_BAND_VALUES.has(value)) return "is-death";
+  return "is-neutral";
+}
+
 function asMarket(value: string | undefined): Market | null {
   return value && MARKETS.has(value as Market) ? (value as Market) : null;
 }
@@ -1097,11 +1114,11 @@ export function StockDetailPage() {
               <span>BOLL 标签</span>
               <div className="indicator-result-tags">
                 <strong className="indicator-tag is-neutral">{bandPositionLabel(bollSummary.position)}</strong>
-                <strong className="indicator-tag is-neutral">{bandVolatilityLabel(bollSummary.volatility)}</strong>
-                <strong className="indicator-tag is-neutral">{bandRunStateLabel(bollSummary.run_state)}</strong>
+                <strong className={`indicator-tag ${bandTone(bollSummary.volatility)}`}>{bandVolatilityLabel(bollSummary.volatility)}</strong>
+                <strong className={`indicator-tag ${bandTone(bollSummary.run_state)}`}>{bandRunStateLabel(bollSummary.run_state)}</strong>
                 {bollRecentTags.map((tag) => (
                   <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
-                    <strong className="indicator-tag is-neutral">{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
+                    <strong className={`indicator-tag ${bandTone(tag.tag_type)}`}>{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
                     <small>{formatShanghaiDateTime(tag.tag_time)} · {tag.is_intraday ? "盘中动态" : "已确认"}</small>
                   </span>
                 ))}
@@ -1131,13 +1148,13 @@ export function StockDetailPage() {
               <span>BBIBOLL 标签</span>
               <div className="indicator-result-tags">
                 <strong className="indicator-tag is-neutral">{bandPositionLabel(bbiBollSummary.position)}</strong>
-                <strong className="indicator-tag is-neutral">{bbiDirectionLabel(bbiBollSummary.middle_direction)}</strong>
-                <strong className="indicator-tag is-neutral">{bbiStructureLabel(bbiBollSummary.structure)}</strong>
-                <strong className="indicator-tag is-neutral">{bandVolatilityLabel(bbiBollSummary.volatility)}</strong>
-                <strong className="indicator-tag is-neutral">{bandRunStateLabel(bbiBollSummary.run_state)}</strong>
+                <strong className={`indicator-tag ${bandTone(bbiBollSummary.middle_direction)}`}>{bbiDirectionLabel(bbiBollSummary.middle_direction)}</strong>
+                <strong className={`indicator-tag ${bandTone(bbiBollSummary.structure)}`}>{bbiStructureLabel(bbiBollSummary.structure)}</strong>
+                <strong className={`indicator-tag ${bandTone(bbiBollSummary.volatility)}`}>{bandVolatilityLabel(bbiBollSummary.volatility)}</strong>
+                <strong className={`indicator-tag ${bandTone(bbiBollSummary.run_state)}`}>{bandRunStateLabel(bbiBollSummary.run_state)}</strong>
                 {bbiBollRecentTags.map((tag) => (
                   <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
-                    <strong className="indicator-tag is-neutral">{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
+                    <strong className={`indicator-tag ${bandTone(tag.tag_type)}`}>{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
                     <small>{formatShanghaiDateTime(tag.tag_time)} · {tag.is_intraday ? "盘中动态" : "已确认"}</small>
                   </span>
                 ))}

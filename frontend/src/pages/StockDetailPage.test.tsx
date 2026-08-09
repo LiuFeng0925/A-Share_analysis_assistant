@@ -146,13 +146,17 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("boll:above_upper:bullish");
   const bollGroup = screen.getByRole("group", { name: "BOLL 标签" });
   expect(bollGroup).toHaveTextContent("上轨突破");
+  expect(within(bollGroup).getByText("上轨突破")).toHaveClass("is-golden");
+  expect(within(bollGroup).getByText("收盘价在上轨外")).toHaveClass("is-neutral");
   expect(bollGroup).toHaveTextContent("向上扩张");
   expect(bollGroup).toHaveTextContent("沿上轨运行");
   expect(bollGroup).toHaveTextContent("已确认");
   expect(bollGroup).not.toHaveTextContent("收回下轨内");
   expect(bollGroup.querySelectorAll(".indicator-event-tag")).toHaveLength(3);
-  expect(screen.getByRole("group", { name: "BBIBOLL 标签" })).toHaveTextContent("收口中轨上阳线");
-  expect(screen.getByRole("group", { name: "BBIBOLL 标签" })).toHaveTextContent("多头结构");
+  const bbiBollGroup = screen.getByRole("group", { name: "BBIBOLL 标签" });
+  expect(bbiBollGroup).toHaveTextContent("收口中轨上阳线");
+  expect(within(bbiBollGroup).getByText("BBI 中轨向上")).toHaveClass("is-golden");
+  expect(within(bbiBollGroup).getByText("多头结构")).toHaveClass("is-golden");
 
   fireEvent.click(screen.getByRole("button", { name: "显示 BBIBOLL" }));
   expect(screen.getByRole("group", { name: "BBIBOLL 三轨图例" })).toBeInTheDocument();
@@ -163,6 +167,30 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("none:above_upper:bullish");
   expect(marketApi.getBollIndicator).toHaveBeenCalledWith("SH", "600519", "1d", expect.any(Object));
   expect(marketApi.getBbiBollIndicator).toHaveBeenCalledWith("SH", "600519", "1d", expect.any(Object));
+});
+
+test("BOLL 与 BBIBOLL 明确看跌标签使用绿色，矛盾状态保持灰色", async () => {
+  vi.mocked(marketApi.getBollIndicator).mockResolvedValue({
+    ...bollIndicatorFixture,
+    summary: { ...bollIndicatorFixture.summary, volatility: "downward_expansion", run_state: "lower" },
+    tags: [{ tag_type: "lower_breakdown", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" }],
+  });
+  vi.mocked(marketApi.getBbiBollIndicator).mockResolvedValue({
+    ...bbiBollIndicatorFixture,
+    summary: { ...bbiBollIndicatorFixture.summary, middle_direction: "falling", structure: "rising_below", run_state: "lower" },
+    tags: [{ tag_type: "squeeze_bearish_below", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" }],
+  });
+  renderDetail();
+
+  const bollGroup = await screen.findByRole("group", { name: "BOLL 标签" });
+  expect(within(bollGroup).getByText("向下扩张")).toHaveClass("is-death");
+  expect(within(bollGroup).getByText("沿下轨运行")).toHaveClass("is-death");
+  expect(within(bollGroup).getByText("下轨跌破")).toHaveClass("is-death");
+
+  const bbiBollGroup = screen.getByRole("group", { name: "BBIBOLL 标签" });
+  expect(within(bbiBollGroup).getByText("BBI 中轨向下")).toHaveClass("is-death");
+  expect(within(bbiBollGroup).getByText("中轨向上但价在中轨下")).toHaveClass("is-neutral");
+  expect(within(bbiBollGroup).getByText("收口中轨下阴线")).toHaveClass("is-death");
 });
 
 test("5 日内 KDJ 先金叉且 MACD 随后金叉时展示关键提示", async () => {
