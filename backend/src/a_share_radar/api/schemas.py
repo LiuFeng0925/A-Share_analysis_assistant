@@ -59,6 +59,18 @@ class StockQuoteResponse(AttributeModel):
     kdj_current_zone: str | None = None
     kdj_quality: str | None = None
     macd_divergence_labels: list[MacdDivergenceLabel] = Field(default_factory=list)
+    boll_position: str | None = None
+    boll_volatility: str | None = None
+    boll_run_state: str | None = None
+    boll_quality: str | None = None
+    boll_tags: list[str] = Field(default_factory=list)
+    bbiboll_position: str | None = None
+    bbiboll_volatility: str | None = None
+    bbiboll_run_state: str | None = None
+    bbiboll_middle_direction: str | None = None
+    bbiboll_structure: str | None = None
+    bbiboll_quality: str | None = None
+    bbiboll_tags: list[str] = Field(default_factory=list)
 
 
 class StockPageResponse(AttributeModel):

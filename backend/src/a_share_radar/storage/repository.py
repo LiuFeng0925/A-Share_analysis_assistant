@@ -82,6 +82,18 @@ class StockQuoteRow:
     kdj_current_zone: KdjZone | None = None
     kdj_quality: KdjQuality | None = None
     macd_divergence_labels: tuple[str, ...] = ()
+    boll_position: BandPosition | None = None
+    boll_volatility: BandVolatility | None = None
+    boll_run_state: BandRunState | None = None
+    boll_quality: BandQuality | None = None
+    boll_tags: tuple[str, ...] = ()
+    bbiboll_position: BandPosition | None = None
+    bbiboll_volatility: BandVolatility | None = None
+    bbiboll_run_state: BandRunState | None = None
+    bbiboll_middle_direction: BbiDirection | None = None
+    bbiboll_structure: BbiStructure | None = None
+    bbiboll_quality: BandQuality | None = None
+    bbiboll_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +175,23 @@ _QUOTE_COLUMNS = """
         AND d.code = s.code
         AND d.period = '1d'
         AND d.is_valid = TRUE
+    ),
+    boll.position, boll.volatility, boll.run_state, boll.quality,
+    (
+      SELECT string_agg(DISTINCT bt.tag_type, ',' ORDER BY bt.tag_type)
+      FROM indicator_boll_tag bt
+      WHERE bt.market = s.market AND bt.code = s.code AND bt.period = '1d'
+        AND bt.quality NOT IN ('error', 'insufficient')
+        AND bt.recent_days BETWEEN 0 AND 4
+    ),
+    bbiboll.position, bbiboll.volatility, bbiboll.run_state,
+    bbiboll.middle_direction, bbiboll.structure, bbiboll.quality,
+    (
+      SELECT string_agg(DISTINCT bbt.tag_type, ',' ORDER BY bbt.tag_type)
+      FROM indicator_bbiboll_tag bbt
+      WHERE bbt.market = s.market AND bbt.code = s.code AND bbt.period = '1d'
+        AND bbt.quality NOT IN ('error', 'insufficient')
+        AND bbt.recent_days BETWEEN 0 AND 4
     )
 """
 _MACD_JOIN = """
@@ -173,7 +202,16 @@ _KDJ_JOIN = """
     LEFT JOIN indicator_kdj_latest kdj
       ON kdj.market = s.market AND kdj.code = s.code AND kdj.period = '1d'
 """
+_BOLL_JOIN = """
+    LEFT JOIN indicator_boll_latest boll
+      ON boll.market = s.market AND boll.code = s.code AND boll.period = '1d'
+"""
+_BBIBOLL_JOIN = """
+    LEFT JOIN indicator_bbiboll_latest bbiboll
+      ON bbiboll.market = s.market AND bbiboll.code = s.code AND bbiboll.period = '1d'
+"""
 _KDJ_RECENT_WINDOWS = {"today": 0, "3d": 2, "5d": 4}
+_BAND_RECENT_WINDOWS = _KDJ_RECENT_WINDOWS
 _MACD_RECENT_WINDOWS = {"today": 0, "3d": 2, "5d": 4, "10d": 9, "20d": 19}
 _MACD_DIVERGENCE_KEYS = {
     "bottom_forming": ("bottom", "forming"),
@@ -814,6 +852,12 @@ class MarketRepository:
         macd_divergences: list[str] | None = None,
         macd_divergence_cross: str | None = None,
         macd_divergence_recent_window: str | None = None,
+        boll_tags: list[str] | None = None,
+        boll_position: str | None = None,
+        boll_recent_window: str | None = None,
+        bbiboll_patterns: list[str] | None = None,
+        bbiboll_structure: str | None = None,
+        bbiboll_recent_window: str | None = None,
     ) -> StockPage:
         if sort_by not in SORT_COLUMNS:
             raise ValueError(f"不支持的排序字段：{sort_by}")
@@ -864,6 +908,31 @@ class MarketRepository:
             raise ValueError(
                 f"不支持的 MACD 背离最近时间：{macd_divergence_recent_window}"
             )
+        if boll_tags is not None:
+            unsupported = set(boll_tags) - {tag.value for tag in BollTagType}
+            if unsupported:
+                raise ValueError(f"不支持的 BOLL 标签：{next(iter(unsupported))}")
+        if boll_position is not None and boll_position not in {
+            position.value for position in BandPosition if position is not BandPosition.UNKNOWN
+        }:
+            raise ValueError(f"不支持的 BOLL 收盘位置：{boll_position}")
+        if boll_recent_window is not None and boll_recent_window not in _BAND_RECENT_WINDOWS:
+            raise ValueError(f"不支持的 BOLL 最近时间：{boll_recent_window}")
+        if bbiboll_patterns is not None:
+            unsupported = set(bbiboll_patterns) - {tag.value for tag in BbiBollTagType}
+            if unsupported:
+                raise ValueError(f"不支持的 BBIBOLL 标签：{next(iter(unsupported))}")
+        if bbiboll_structure is not None and bbiboll_structure not in {
+            structure.value
+            for structure in BbiStructure
+            if structure is not BbiStructure.UNKNOWN
+        }:
+            raise ValueError(f"不支持的 BBIBOLL 结构：{bbiboll_structure}")
+        if (
+            bbiboll_recent_window is not None
+            and bbiboll_recent_window not in _BAND_RECENT_WINDOWS
+        ):
+            raise ValueError(f"不支持的 BBIBOLL 最近时间：{bbiboll_recent_window}")
 
         conditions: list[str] = []
         parameters: list[Any] = []
@@ -939,6 +1008,61 @@ class MarketRepository:
                 + " AND ".join(divergence_conditions)
                 + ")"
             )
+        if any(value is not None for value in (boll_tags, boll_position, boll_recent_window)):
+            conditions.append("boll.quality NOT IN ('error', 'insufficient')")
+        if boll_position is not None:
+            conditions.append("boll.position = ?")
+            parameters.append(boll_position)
+        if boll_tags or boll_recent_window is not None:
+            tag_conditions = [
+                "bt.market = s.market",
+                "bt.code = s.code",
+                "bt.period = '1d'",
+                "bt.quality NOT IN ('error', 'insufficient')",
+            ]
+            if boll_tags:
+                unique_tags = list(dict.fromkeys(boll_tags))
+                tag_conditions.append(
+                    "bt.tag_type IN (" + ", ".join("?" for _ in unique_tags) + ")"
+                )
+                parameters.extend(unique_tags)
+            if boll_recent_window is not None:
+                tag_conditions.append("bt.recent_days BETWEEN 0 AND ?")
+                parameters.append(_BAND_RECENT_WINDOWS[boll_recent_window])
+            conditions.append(
+                "EXISTS (SELECT 1 FROM indicator_boll_tag bt WHERE "
+                + " AND ".join(tag_conditions)
+                + ")"
+            )
+        if any(
+            value is not None
+            for value in (bbiboll_patterns, bbiboll_structure, bbiboll_recent_window)
+        ):
+            conditions.append("bbiboll.quality NOT IN ('error', 'insufficient')")
+        if bbiboll_structure is not None:
+            conditions.append("bbiboll.structure = ?")
+            parameters.append(bbiboll_structure)
+        if bbiboll_patterns or bbiboll_recent_window is not None:
+            pattern_conditions = [
+                "bbt.market = s.market",
+                "bbt.code = s.code",
+                "bbt.period = '1d'",
+                "bbt.quality NOT IN ('error', 'insufficient')",
+            ]
+            if bbiboll_patterns:
+                unique_patterns = list(dict.fromkeys(bbiboll_patterns))
+                pattern_conditions.append(
+                    "bbt.tag_type IN (" + ", ".join("?" for _ in unique_patterns) + ")"
+                )
+                parameters.extend(unique_patterns)
+            if bbiboll_recent_window is not None:
+                pattern_conditions.append("bbt.recent_days BETWEEN 0 AND ?")
+                parameters.append(_BAND_RECENT_WINDOWS[bbiboll_recent_window])
+            conditions.append(
+                "EXISTS (SELECT 1 FROM indicator_bbiboll_tag bbt WHERE "
+                + " AND ".join(pattern_conditions)
+                + ")"
+            )
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         offset = (page - 1) * page_size
 
@@ -950,6 +1074,8 @@ class MarketRepository:
                 FROM stock_master s
                 {_MACD_JOIN}
                 {_KDJ_JOIN}
+                {_BOLL_JOIN}
+                {_BBIBOLL_JOIN}
                 {where_clause}
                 """,
                 parameters,
@@ -962,6 +1088,8 @@ class MarketRepository:
                   ON q.market = s.market AND q.code = s.code
                 {_MACD_JOIN}
                 {_KDJ_JOIN}
+                {_BOLL_JOIN}
+                {_BBIBOLL_JOIN}
                 {where_clause}
                 ORDER BY {SORT_COLUMNS[sort_by]} {normalized_order.upper()} NULLS LAST,
                          s.market ASC, s.code ASC
@@ -986,6 +1114,8 @@ class MarketRepository:
                   ON q.market = s.market AND q.code = s.code
                 {_MACD_JOIN}
                 {_KDJ_JOIN}
+                {_BOLL_JOIN}
+                {_BBIBOLL_JOIN}
                 WHERE s.market = ? AND s.code = ?
                 """,
                 (market.value, code),
@@ -2091,6 +2221,24 @@ class MarketRepository:
             kdj_quality=None if row[31] is None else KdjQuality(row[31]),
             macd_divergence_labels=(
                 () if row[32] is None else tuple(dict.fromkeys(row[32].split(",")))
+            ),
+            boll_position=None if row[33] is None else BandPosition(row[33]),
+            boll_volatility=None if row[34] is None else BandVolatility(row[34]),
+            boll_run_state=None if row[35] is None else BandRunState(row[35]),
+            boll_quality=None if row[36] is None else BandQuality(row[36]),
+            boll_tags=() if row[37] is None else tuple(dict.fromkeys(row[37].split(","))),
+            bbiboll_position=None if row[38] is None else BandPosition(row[38]),
+            bbiboll_volatility=(
+                None if row[39] is None else BandVolatility(row[39])
+            ),
+            bbiboll_run_state=None if row[40] is None else BandRunState(row[40]),
+            bbiboll_middle_direction=(
+                None if row[41] is None else BbiDirection(row[41])
+            ),
+            bbiboll_structure=None if row[42] is None else BbiStructure(row[42]),
+            bbiboll_quality=None if row[43] is None else BandQuality(row[43]),
+            bbiboll_tags=(
+                () if row[44] is None else tuple(dict.fromkeys(row[44].split(",")))
             ),
         )
 

@@ -42,6 +42,35 @@ MacdRecentWindowQuery = Literal["today", "3d", "5d"]
 KdjSignalQuery = Literal["golden_cross", "death_cross"]
 KdjSignalZoneQuery = Literal["low", "middle", "high"]
 KdjRecentWindowQuery = Literal["today", "3d", "5d"]
+BandRecentWindowQuery = Literal["today", "3d", "5d"]
+BandPositionQuery = Literal[
+    "above_upper", "middle_to_upper", "lower_to_middle", "below_lower"
+]
+BollTagQuery = Literal[
+    "low_squeeze",
+    "extreme_squeeze",
+    "upward_expansion",
+    "downward_expansion",
+    "upper_breakout",
+    "lower_breakdown",
+    "upper_reentry",
+    "lower_reclaim",
+    "walk_upper",
+    "walk_lower",
+]
+BbiBollPatternQuery = Literal[
+    "squeeze_bullish_above",
+    "squeeze_bearish_below",
+    "uptrend_upper_breakout",
+    "downtrend_lower_breakdown",
+    "uptrend_upper_reentry",
+    "downtrend_lower_reclaim",
+    "continue_above_upper",
+    "continue_below_lower",
+]
+BbiStructureQuery = Literal[
+    "bullish", "bearish", "rising_below", "falling_above", "unclear"
+]
 MacdDivergenceRecentWindowQuery = Literal["today", "3d", "5d", "10d", "20d"]
 MacdDivergenceQuery = Literal[
     "bottom_forming",
@@ -89,6 +118,12 @@ def stock_list(
     macd_divergences: Annotated[list[MacdDivergenceQuery] | None, Query()] = None,
     macd_divergence_cross: MacdDivergenceCrossQuery | None = None,
     macd_divergence_recent_window: MacdDivergenceRecentWindowQuery | None = None,
+    boll_tags: Annotated[list[BollTagQuery] | None, Query()] = None,
+    boll_position: BandPositionQuery | None = None,
+    boll_recent_window: BandRecentWindowQuery | None = None,
+    bbiboll_patterns: Annotated[list[BbiBollPatternQuery] | None, Query()] = None,
+    bbiboll_structure: BbiStructureQuery | None = None,
+    bbiboll_recent_window: BandRecentWindowQuery | None = None,
 ):
     return request.app.state.repository.list_stocks(
         query,
@@ -106,6 +141,12 @@ def stock_list(
         macd_divergences=macd_divergences,
         macd_divergence_cross=macd_divergence_cross,
         macd_divergence_recent_window=macd_divergence_recent_window,
+        boll_tags=boll_tags,
+        boll_position=boll_position,
+        boll_recent_window=boll_recent_window,
+        bbiboll_patterns=bbiboll_patterns,
+        bbiboll_structure=bbiboll_structure,
+        bbiboll_recent_window=bbiboll_recent_window,
     )
 
 

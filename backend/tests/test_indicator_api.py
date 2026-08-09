@@ -220,6 +220,32 @@ async def test_stock_list_accepts_macd_filters_and_returns_signal_fields(app_wit
     assert body["items"][0]["kdj_quality"] == "partial"
 
 
+async def test_stock_list_accepts_grouped_boll_filters_and_returns_daily_states(
+    app_with_fixture_data,
+):
+    seed_band_indicators(app_with_fixture_data, period="1d")
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/market/stocks",
+        params={
+            "boll_tags": "walk_upper",
+            "boll_position": "middle_to_upper",
+            "boll_recent_window": "5d",
+            "bbiboll_structure": "bullish",
+            "page_size": 10,
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body["items"][0]["boll_position"] == "middle_to_upper"
+    assert body["items"][0]["boll_quality"] == "ok"
+    assert "walk_upper" in body["items"][0]["boll_tags"]
+    assert body["items"][0]["bbiboll_structure"] == "bullish"
+
+
 async def test_stock_macd_indicator_endpoint_returns_summary_and_series(app_with_fixture_data):
     seed_macd(
         app_with_fixture_data,
