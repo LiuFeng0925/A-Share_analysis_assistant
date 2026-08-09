@@ -106,7 +106,6 @@ function namedMarkPoint({
   direction,
   weak = false,
   symbolSize = 7,
-  showLabel = false,
 }: {
   name: string;
   time: string;
@@ -115,7 +114,6 @@ function namedMarkPoint({
   direction: "bottom" | "top";
   weak?: boolean;
   symbolSize?: number;
-  showLabel?: boolean;
 }) {
   if (!isFiniteNumber(value)) return null;
   const tone = macdEventTone(direction);
@@ -131,15 +129,7 @@ function namedMarkPoint({
       borderWidth: 1,
     },
     label: {
-      show: showLabel,
-      formatter: "{c}",
-      position: direction === "bottom" ? "bottom" as const : "top" as const,
-      color: tone.color,
-      fontSize: 10,
-      fontWeight: 800,
-      backgroundColor: "rgba(255, 255, 255, 0.88)",
-      borderRadius: 3,
-      padding: [2, 4] as [number, number],
+      show: false,
     },
     tooltip: {
       formatter: `${name}<br />${formatShanghaiDateTime(time)}<br />数值 ${formatMarketNumber(value)}`,
@@ -287,34 +277,46 @@ function tooltipContent(
   ].filter(Boolean).join("<br />");
 }
 
-function buildDivergencePriceMarks(events: MacdDivergence[], categories: string[]) {
+function buildDiffEventLines(events: MacdDivergence[], categories: string[]): VerticalLineDraft[] {
   return events.flatMap((event) => {
     const directionName = event.direction === "bottom" ? "底背离" : "顶背离";
-    const labels = event.direction === "bottom"
-      ? { previous: "前低", fresh: "新低" }
-      : { previous: "前高", fresh: "新高" };
+    const anchorLabel = event.direction === "bottom"
+      ? { one: "前低1", two: "前低2", pivot: "背离低点" }
+      : { one: "前高1", two: "前高2", pivot: "背离高点" };
+    const confirmationTime = event.confirmed_at
+      ? chartTimeFor(event.confirmed_at, categories)
+      : null;
 
     return [
-      namedMarkPoint({
-        name: `${directionName}${labels.previous}`,
+      {
+        name: `${directionName}DIFF${anchorLabel.one}`,
         time: chartTimeFor(event.anchor_one_time, categories),
-        value: event.anchor_one_price,
-        label: labels.previous,
+        label: anchorLabel.one,
         direction: event.direction,
         weak: true,
-        symbolSize: 6,
-        showLabel: true,
-      }),
-      namedMarkPoint({
-        name: `${directionName}${labels.fresh}`,
+      },
+      {
+        name: `${directionName}DIFF${anchorLabel.two}`,
         time: chartTimeFor(event.anchor_two_time, categories),
-        value: event.anchor_two_price,
-        label: labels.fresh,
+        label: anchorLabel.two,
         direction: event.direction,
-        symbolSize: 7,
-        showLabel: true,
-      }),
-    ].filter((mark): mark is NonNullable<typeof mark> => mark !== null);
+        weak: true,
+      },
+      {
+        name: `${directionName}DIFF${anchorLabel.pivot}`,
+        time: chartTimeFor(event.pivot_time, categories),
+        label: anchorLabel.pivot,
+        direction: event.direction,
+      },
+      ...(confirmationTime
+        ? [{
+            name: `${directionName}DIFF确认`,
+            time: confirmationTime,
+            label: "确认",
+            direction: event.direction,
+          }]
+        : []),
+    ];
   });
 }
 
@@ -428,11 +430,11 @@ export function buildKlineOption(
     activeKdj?.items ?? [],
     categories,
   ));
-  const pricePivotMarks = [
-    ...buildPlainPivotMarks(series),
-    ...buildDivergencePriceMarks(divergences, categories),
-  ];
-  const diffDivergenceLines = mergeVerticalLines(buildMacdCrossLines(activeMacd, categories));
+  const pricePivotMarks = buildPlainPivotMarks(series);
+  const diffDivergenceLines = mergeVerticalLines([
+    ...buildDiffEventLines(divergences, categories),
+    ...buildMacdCrossLines(activeMacd, categories),
+  ]);
   const axisLabelFormatter = (value: string) =>
     formatShanghaiAxisLabel(value, series.period, series.range);
   const linkedAxes = Array.from({ length: 2 + Number(hasMacd) + Number(hasKdj) }, (_, i) => i);

@@ -78,7 +78,7 @@ describe("KlineChart", () => {
     expect(series[4]).toEqual(expect.objectContaining({ type: "bar" }));
   });
 
-  test("MACD 背离价格锚点标在 K 线主图，MACD 副图不显示前低新低文字", () => {
+  test("MACD 与 KDJ 共存时背离只在 MACD 副图标记且 K 线主图只保留普通高低点", () => {
     const dailyBarsWithBothPivots = {
       ...dailyBarsFixture,
       items: [
@@ -107,6 +107,7 @@ describe("KlineChart", () => {
       dailyBarsWithBothPivots,
       undefined,
       macdWithEquivalentTimezone,
+      kdjIndicatorFixture,
     );
     const series = option.series as Array<{
       name: string;
@@ -140,18 +141,16 @@ describe("KlineChart", () => {
 
     expect(priceLines).toBeUndefined();
     expect(diffMarks).toBeUndefined();
-    expect(diffLines?.map((line) => line.label.formatter).join(" ")).not.toContain("前低");
-    expect(diffLines?.map((line) => line.label.formatter).join(" ")).not.toContain("新低");
+    expect(diffLines?.map((line) => line.label.formatter)).toEqual(expect.arrayContaining([
+      "前低1/前高1\n08-01",
+      "前低2/背离低点/确认/前高2/背离高点/金叉\n08-04",
+    ]));
     const priceMarkNames = priceMarks?.map((mark) => mark.name) ?? [];
-    expect(priceMarkNames).toEqual(expect.arrayContaining([
+    expect(priceMarkNames).not.toEqual(expect.arrayContaining([
       "底背离前低",
       "底背离新低",
       "顶背离前高",
       "顶背离新高",
-    ]));
-    expect(priceMarks).toEqual(expect.arrayContaining([
-      expect.objectContaining({ coord: ["2026-08-01T15:00:00+08:00", 1315.04], value: "前低" }),
-      expect.objectContaining({ coord: ["2026-08-04T15:00:00+08:00", 1330.06], value: "新低" }),
     ]));
   });
 
@@ -187,15 +186,35 @@ describe("KlineChart", () => {
     expect(content).toContain("已出现金叉");
   });
 
-  test("非日K不显示背离标记", () => {
-    const option = buildKlineOption(todayBarsFixture, undefined, macdIndicatorFixture);
+  test("非日K保留当前周期普通 MACD 交叉但不显示日K背离标记", () => {
+    const intradayMacd = {
+      ...macdIndicatorFixture,
+      period: "1m" as const,
+      items: [{
+        ...macdIndicatorFixture.items[1],
+        bar_time: todayBarsFixture.items[0].bar_time,
+        signal_type: "golden_cross" as const,
+      }],
+    };
+    const option = buildKlineOption(todayBarsFixture, undefined, intradayMacd);
     const series = option.series as Array<{
       name: string;
       markPoint?: { data: unknown[] };
+      markLine?: {
+        data: Array<{
+          name: string;
+          label: { formatter: string };
+        }>;
+      };
     }>;
 
     expect(series.find((item) => item.name === "K 线")?.markPoint).toBeUndefined();
     expect(series.find((item) => item.name === "DIFF")?.markPoint).toBeUndefined();
+    const diffLines = series.find((item) => item.name === "DIFF")?.markLine?.data ?? [];
+    expect(diffLines.map((line) => line.name)).toContain("MACD 金叉");
+    expect(diffLines.map((line) => line.label.formatter).join(" ")).not.toMatch(
+      /前低|前高|背离|确认/,
+    );
   });
 
   test("日K没有背离时用弱标记展示普通局部高低点", () => {
