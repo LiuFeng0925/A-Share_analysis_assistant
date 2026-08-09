@@ -51,6 +51,52 @@ class KdjQuality(StrEnum):
     ERROR = "error"
 
 
+class BandQuality(StrEnum):
+    OK = "ok"
+    PARTIAL = "partial"
+    INSUFFICIENT = "insufficient"
+    ERROR = "error"
+
+
+class BandPosition(StrEnum):
+    ABOVE_UPPER = "above_upper"
+    MIDDLE_TO_UPPER = "middle_to_upper"
+    LOWER_TO_MIDDLE = "lower_to_middle"
+    BELOW_LOWER = "below_lower"
+    UNKNOWN = "unknown"
+
+
+class BandVolatility(StrEnum):
+    NORMAL = "normal"
+    LOW_SQUEEZE = "low_squeeze"
+    EXTREME_SQUEEZE = "extreme_squeeze"
+    UPWARD_EXPANSION = "upward_expansion"
+    DOWNWARD_EXPANSION = "downward_expansion"
+    UNKNOWN = "unknown"
+
+
+class BandRunState(StrEnum):
+    NORMAL = "normal"
+    UPPER = "upper"
+    LOWER = "lower"
+    UNKNOWN = "unknown"
+
+
+class BollTagType(StrEnum):
+    LOW_SQUEEZE = "low_squeeze"
+    EXTREME_SQUEEZE = "extreme_squeeze"
+    UPWARD_EXPANSION = "upward_expansion"
+    DOWNWARD_EXPANSION = "downward_expansion"
+    UPPER_BREAKOUT = "upper_breakout"
+    LOWER_BREAKDOWN = "lower_breakdown"
+    UPPER_REENTRY = "upper_reentry"
+    LOWER_RECLAIM = "lower_reclaim"
+    WALK_UPPER = "walk_upper"
+    WALK_LOWER = "walk_lower"
+    UPPER_TOUCH_REJECT = "upper_touch_reject"
+    LOWER_TOUCH_RECLAIM = "lower_touch_reclaim"
+
+
 class MacdDivergenceDirection(StrEnum):
     BOTTOM = "bottom"
     TOP = "top"
@@ -172,3 +218,60 @@ class KdjSummary:
 class KdjCalculation:
     summary: KdjSummary
     points: tuple[KdjPoint, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BollPoint:
+    market: Market
+    code: str
+    period: str
+    bar_time: datetime
+    middle: float
+    upper: float
+    lower: float
+    bandwidth: float | None
+    percent_b: float
+    position: BandPosition
+    volatility: BandVolatility
+    run_state: BandRunState
+    is_intraday: bool
+    quality: BandQuality
+
+
+@dataclass(frozen=True, slots=True)
+class BollTag:
+    market: Market
+    code: str
+    period: str
+    tag_type: BollTagType
+    tag_time: datetime
+    is_intraday: bool
+    recent_days: int | None
+    quality: BandQuality
+
+
+@dataclass(frozen=True, slots=True)
+class BollSummary:
+    market: Market
+    code: str
+    period: str
+    calculated_at: datetime
+    market_time: datetime | None
+    middle: float | None
+    upper: float | None
+    lower: float | None
+    bandwidth: float | None
+    percent_b: float | None
+    position: BandPosition
+    volatility: BandVolatility
+    run_state: BandRunState
+    status: str
+    is_intraday: bool
+    quality: BandQuality
+
+
+@dataclass(frozen=True, slots=True)
+class BollCalculation:
+    summary: BollSummary
+    points: tuple[BollPoint, ...]
+    tags: tuple[BollTag, ...] = ()
