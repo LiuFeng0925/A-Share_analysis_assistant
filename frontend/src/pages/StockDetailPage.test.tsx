@@ -44,7 +44,10 @@ vi.mock("../components/KlineChart", () => ({
     bbiBoll?: typeof bbiBollIndicatorFixture | null;
     bandOverlay?: "boll" | "bbiboll" | "none";
   }) => (
-    <div data-testid="kline-chart">
+    <div
+      data-testid="kline-chart"
+      data-macd-divergence-count={macd?.divergences.length ?? 0}
+    >
       {series.period}:{series.items.length}:{macd?.summary.recent_signal_label ?? "无 MACD"}:{kdj?.summary.recent_signal_label ?? "无 KDJ"}:{bandOverlay}:{boll?.summary.position ?? "无 BOLL"}:{bbiBoll?.summary.structure ?? "无 BBIBOLL"}
     </div>
   ),
@@ -138,6 +141,9 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
 
   expect(await screen.findByText("BOLL 指标 · 日K")).toBeInTheDocument();
   expect(screen.getByText("BBIBOLL 指标 · 日K")).toBeInTheDocument();
+  expect(screen.getByText("MACD 指标 · 日K")).toBeInTheDocument();
+  expect(screen.getByText("KDJ 指标 · 日K")).toBeInTheDocument();
+  expect(screen.queryAllByText(/^INDICATOR \/ /)).toHaveLength(0);
   expect(screen.getByRole("button", { name: "显示 BOLL" })).toHaveAttribute("aria-pressed", "true");
   const bollLegend = screen.getByRole("group", { name: "BOLL 三轨图例" });
   expect(bollLegend).toHaveTextContent("上轨");
@@ -273,6 +279,24 @@ test("详情页用紧凑交互样式展示 KDJ 标签和信号时间", async () 
   );
 });
 
+test("KDJ 近期中位交叉隐藏中位但保留当前状态", async () => {
+  vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({
+    ...kdjIndicatorFixture,
+    summary: {
+      ...kdjIndicatorFixture.summary,
+      signal_zone: "middle",
+      recent_signal_days: 4,
+    },
+  });
+
+  renderDetail();
+
+  const group = await screen.findByLabelText("KDJ 标签");
+  expect(within(group).getByText("盘中金叉")).toBeInTheDocument();
+  expect(within(group).queryByText("中位")).not.toBeInTheDocument();
+  expect(within(group).getByText("超卖区")).toBeInTheDocument();
+});
+
 test("KDJ J 值大于 100 时展示短期偏热标签", async () => {
   vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({
     ...kdjIndicatorFixture,
@@ -361,7 +385,8 @@ test("KDJ 没有交叉时不会误显示为已确认信号", async () => {
   renderDetail();
 
   expect(await screen.findByText("KDJ 指标 · 日K")).toBeInTheDocument();
-  expect(screen.getByText("暂无信号")).toBeInTheDocument();
+  expect(screen.getByText("近 5 日暂无交叉")).toBeInTheDocument();
+  expect(screen.queryByText("暂无信号")).not.toBeInTheDocument();
   expect(screen.queryByText("已确认")).not.toBeInTheDocument();
 });
 
@@ -469,6 +494,67 @@ test("普通金叉与多个背离状态分区展示", async () => {
   expect(screen.getByText("底背离形成中")).toHaveClass("is-bullish-forming");
   expect(screen.getByText("顶背离已确认")).toHaveClass("is-bearish-confirmed");
   expect(screen.getByText("已出现金叉")).toBeInTheDocument();
+});
+
+test("右侧事件只提示近 5 个交易日且完整背离历史仍传给图表", async () => {
+  vi.mocked(marketApi.getMacdIndicator).mockResolvedValue({
+    ...macdIndicatorFixture,
+    summary: {
+      ...macdIndicatorFixture.summary,
+      recent_signal_days: 5,
+      recent_signal_label: "2026-07-28 金叉",
+    },
+    divergences: [
+      { ...macdIndicatorFixture.divergences[0], recent_days: 4 },
+      { ...macdIndicatorFixture.divergences[1], recent_days: 5 },
+    ],
+  });
+  vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({
+    ...kdjIndicatorFixture,
+    summary: {
+      ...kdjIndicatorFixture.summary,
+      recent_signal_days: 5,
+      recent_signal_label: "2026-07-28 金叉",
+      signal_zone: "middle",
+    },
+  });
+  vi.mocked(marketApi.getBollIndicator).mockResolvedValue({
+    ...bollIndicatorFixture,
+    tags: [
+      { ...bollIndicatorFixture.tags[0], recent_days: 4 },
+      {
+        ...bollIndicatorFixture.tags[1],
+        tag_type: "lower_breakdown",
+        recent_days: 5,
+      },
+    ],
+  });
+  vi.mocked(marketApi.getBbiBollIndicator).mockResolvedValue({
+    ...bbiBollIndicatorFixture,
+    tags: [
+      { ...bbiBollIndicatorFixture.tags[0], recent_days: 4 },
+      {
+        ...bbiBollIndicatorFixture.tags[0],
+        tag_type: "squeeze_bearish_below",
+        recent_days: null,
+      },
+    ],
+  });
+
+  renderDetail();
+
+  expect(await screen.findAllByText("近 5 日暂无交叉")).toHaveLength(2);
+  expect(screen.queryByText("2026-07-28 金叉")).not.toBeInTheDocument();
+  expect(screen.getByText("底背离形成中")).toBeInTheDocument();
+  expect(screen.queryByText("顶背离已确认")).not.toBeInTheDocument();
+  expect(screen.getByTestId("kline-chart")).toHaveAttribute(
+    "data-macd-divergence-count",
+    "2",
+  );
+  expect(screen.queryByText("下轨跌破")).not.toBeInTheDocument();
+  expect(screen.queryByText("收口中轨下阴线")).not.toBeInTheDocument();
+  expect(screen.queryByText("中位")).not.toBeInTheDocument();
+  expect(screen.queryByText("2026-08-04 10:26:00")).not.toBeInTheDocument();
 });
 
 test("非日K周期只展示普通交叉", async () => {

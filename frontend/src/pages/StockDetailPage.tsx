@@ -41,6 +41,7 @@ const PERIODS = [
 const DEFAULT_PERIOD = PERIODS[6];
 const MARKETS = new Set<Market>(["SH", "SZ", "BJ"]);
 const BAND_OVERLAY_STORAGE_KEY = "stock-detail-band-overlay";
+const RECENT_INDICATOR_EVENT_MAX_DAYS = 4;
 
 const BOLL_TAG_LABELS: Record<string, string> = {
   low_squeeze: "低波动收口",
@@ -173,9 +174,8 @@ function kdjExtremeJLabel(value: number | null | undefined) {
 
 function kdjSignalZoneLabel(value: KdjIndicator["summary"]["signal_zone"] | undefined) {
   if (value === "low") return "低位";
-  if (value === "middle") return "中位";
   if (value === "high") return "高位";
-  return "未知";
+  return null;
 }
 
 function kdjQualityLabel(value: KdjIndicator["summary"]["quality"] | undefined) {
@@ -232,6 +232,13 @@ function latestDistinctBandTags<T extends BollIndicator["tags"][number]>(tags: T
       if (!latestByType.has(tag.tag_type)) latestByType.set(tag.tag_type, tag);
     });
   return [...latestByType.values()].slice(0, 3);
+}
+
+function isRecentIndicatorEvent(recentDays: number | null | undefined) {
+  return recentDays !== null
+    && recentDays !== undefined
+    && recentDays >= 0
+    && recentDays <= RECENT_INDICATOR_EVENT_MAX_DAYS;
 }
 
 function initialBandOverlay(): BandOverlay {
@@ -825,8 +832,16 @@ export function StockDetailPage() {
   const matchingBbiBoll = bbiBoll?.period === selectedPeriod.period ? bbiBoll : null;
   const chartBbiBoll = visibleBars && matchingBbiBoll?.period === visibleBars.period ? matchingBbiBoll : null;
   const bbiBollSummary = matchingBbiBoll?.summary;
-  const bollRecentTags = latestDistinctBandTags(matchingBoll?.tags ?? []);
-  const bbiBollRecentTags = latestDistinctBandTags(matchingBbiBoll?.tags ?? []);
+  const macdSignalIsRecent = macdSummary?.signal_type !== "none"
+    && isRecentIndicatorEvent(macdSummary?.recent_signal_days);
+  const kdjSignalIsRecent = kdjSummary?.signal_type !== "none"
+    && isRecentIndicatorEvent(kdjSummary?.recent_signal_days);
+  const bollRecentTags = latestDistinctBandTags(
+    (matchingBoll?.tags ?? []).filter((tag) => isRecentIndicatorEvent(tag.recent_days)),
+  );
+  const bbiBollRecentTags = latestDistinctBandTags(
+    (matchingBbiBoll?.tags ?? []).filter((tag) => isRecentIndicatorEvent(tag.recent_days)),
+  );
   const kdjSignalPoint = matchingKdj?.items.find(
     (item) => item.bar_time === kdjSummary?.signal_time,
   );
@@ -836,10 +851,13 @@ export function StockDetailPage() {
   const extremeJLabel = kdjExtremeJLabel(kdjSummary?.j_value);
   const kdjZone = kdjZoneLabel(kdjSummary?.current_zone);
   const keyInsight = keyInsightFor(selectedPeriod, macdSummary, kdjSummary);
-  const dailyDivergences = selectedPeriod.period === "1d"
-    ? [...(matchingMacd?.divergences ?? [])].sort((left, right) => (
-      right.pivot_time.localeCompare(left.pivot_time)
-    ))
+  const kdjSignalZone = kdjSignalIsRecent
+    ? kdjSignalZoneLabel(kdjSummary?.signal_zone)
+    : null;
+  const recentMacdDivergences = selectedPeriod.period === "1d"
+    ? [...(matchingMacd?.divergences ?? [])]
+        .filter((divergence) => isRecentIndicatorEvent(divergence.recent_days))
+        .sort((left, right) => right.pivot_time.localeCompare(left.pivot_time))
     : [];
   const quoteFields = [
     { label: "最新价", value: formatMarketNumber(stock?.latest_price), className: change.className },
@@ -998,7 +1016,6 @@ export function StockDetailPage() {
         <article className="indicator-card">
           <header>
             <div>
-              <span className="page-kicker">INDICATOR / {indicatorPeriodLabel(selectedPeriod)}</span>
               <h2>MACD 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${macdSummary?.quality ?? "pending"}`}>
@@ -1015,19 +1032,23 @@ export function StockDetailPage() {
               <section className="indicator-result-group" aria-label="MACD 交叉">
                 <span>MACD 交叉</span>
                 <div className="indicator-result-tags">
-                  <strong className={`indicator-tag ${macdSignalTone(macdSummary.signal_type)}`}>
-                    {macdSummary.recent_signal_label}
+                  <strong
+                    className={`indicator-tag ${macdSignalIsRecent
+                      ? macdSignalTone(macdSummary.signal_type)
+                      : "is-muted"}`}
+                  >
+                    {macdSignalIsRecent ? macdSummary.recent_signal_label : "近 5 日暂无交叉"}
                   </strong>
                   <strong className="indicator-tag is-neutral">
                     {zeroAxisLabel(macdSummary.zero_axis)}
                   </strong>
                 </div>
               </section>
-              {dailyDivergences.length > 0 && (
+              {recentMacdDivergences.length > 0 && (
                 <section className="indicator-result-group" aria-label="MACD 背离">
                   <span>MACD 背离</span>
                   <div className="indicator-divergences">
-                    {dailyDivergences.map((divergence) => (
+                    {recentMacdDivergences.map((divergence) => (
                       <div
                         className="indicator-divergence-item"
                         key={`${divergence.direction}-${divergence.pivot_time}-${divergence.detected_at}`}
@@ -1050,7 +1071,6 @@ export function StockDetailPage() {
         <article className="indicator-card kdj-card">
           <header>
             <div>
-              <span className="page-kicker">INDICATOR / {indicatorPeriodLabel(selectedPeriod)}</span>
               <h2>KDJ 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${kdjSummary?.quality ?? "pending"}`}>
@@ -1067,26 +1087,28 @@ export function StockDetailPage() {
               <section className="indicator-result-group" aria-label="KDJ 标签">
                 <span>KDJ 标签</span>
                 <div className="indicator-result-tags">
-                  <strong className={`indicator-tag ${macdSignalTone(kdjSummary.signal_type)}`}>
-                    {kdjSummary.recent_signal_label}
+                  <strong
+                    className={`indicator-tag ${kdjSignalIsRecent
+                      ? macdSignalTone(kdjSummary.signal_type)
+                      : "is-muted"}`}
+                  >
+                    {kdjSignalIsRecent ? kdjSummary.recent_signal_label : "近 5 日暂无交叉"}
                   </strong>
-                  <strong className="indicator-tag is-neutral">
-                    {kdjSignalZoneLabel(kdjSummary.signal_zone)}
-                  </strong>
+                  {kdjSignalZone && (
+                    <strong className="indicator-tag is-neutral">{kdjSignalZone}</strong>
+                  )}
                   {kdjZone && <strong className="indicator-tag is-neutral">{kdjZone}</strong>}
                   {extremeJLabel && <strong className="indicator-tag is-neutral">{extremeJLabel}</strong>}
-                  <span className="indicator-meta-text">
-                    {kdjSummary.signal_type === "none" || !kdjSummary.signal_time
-                      ? "暂无信号时间"
-                      : formatShanghaiDateTime(kdjSummary.signal_time)}
-                  </span>
-                  <span className="indicator-meta-text">
-                    {kdjSummary.signal_type === "none" || !kdjSummary.signal_time
-                      ? "暂无信号"
-                      : kdjSignalIsIntraday
-                        ? "盘中动态"
-                        : "已确认"}
-                  </span>
+                  {kdjSignalIsRecent && kdjSummary.signal_time && (
+                    <>
+                      <span className="indicator-meta-text">
+                        {formatShanghaiDateTime(kdjSummary.signal_time)}
+                      </span>
+                      <span className="indicator-meta-text">
+                        {kdjSignalIsIntraday ? "盘中动态" : "已确认"}
+                      </span>
+                    </>
+                  )}
                 </div>
               </section>
               {kdjError && <span className="indicator-refresh-note" role="alert">{kdjError}</span>}
@@ -1098,7 +1120,6 @@ export function StockDetailPage() {
         <article className="indicator-card boll-card">
           <header>
             <div>
-              <span className="page-kicker">INDICATOR / {indicatorPeriodLabel(selectedPeriod)}</span>
               <h2>BOLL 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${bollSummary?.quality ?? "pending"}`}>
@@ -1132,7 +1153,6 @@ export function StockDetailPage() {
         <article className="indicator-card bbiboll-card">
           <header>
             <div>
-              <span className="page-kicker">INDICATOR / {indicatorPeriodLabel(selectedPeriod)}</span>
               <h2>BBIBOLL 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${bbiBollSummary?.quality ?? "pending"}`}>
