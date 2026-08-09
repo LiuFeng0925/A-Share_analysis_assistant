@@ -1,5 +1,7 @@
 import type {
   BarSeries,
+  BbiBollIndicator,
+  BollIndicator,
   KdjIndicator,
   MacdIndicator,
   MarketSummary,
@@ -297,5 +299,66 @@ export const kdjIndicatorFixture: KdjIndicator = {
       is_intraday: true,
       quality: "partial",
     },
+  ],
+};
+
+export const bollIndicatorFixture: BollIndicator = {
+  market: "SH",
+  code: "600519",
+  period: "1d",
+  summary: {
+    calculated_at: "2026-08-04T15:10:00+08:00",
+    market_time: "2026-08-04T15:00:00+08:00",
+    middle: 1320,
+    upper: 1340,
+    lower: 1300,
+    bandwidth: 0.0303,
+    percent_b: 1.15,
+    position: "above_upper",
+    volatility: "upward_expansion",
+    run_state: "upper",
+    status: "ok",
+    is_intraday: false,
+    quality: "ok",
+  },
+  items: [
+    {
+      bar_time: "2026-08-01T15:00:00+08:00",
+      middle: 1318,
+      upper: 1338,
+      lower: 1298,
+      bandwidth: 0.0303,
+      percent_b: 1.2,
+      position: "above_upper",
+      volatility: "upward_expansion",
+      run_state: "normal",
+      is_intraday: false,
+      quality: "ok",
+    },
+  ],
+  tags: [
+    { tag_type: "upper_breakout", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" },
+    { tag_type: "upward_expansion", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" },
+  ],
+};
+
+export const bbiBollIndicatorFixture: BbiBollIndicator = {
+  ...bollIndicatorFixture,
+  summary: {
+    ...bollIndicatorFixture.summary,
+    middle: 1325,
+    middle_direction: "rising",
+    structure: "bullish",
+    volatility: "low_squeeze",
+  },
+  items: bollIndicatorFixture.items.map((item) => ({
+    ...item,
+    middle: 1325,
+    middle_direction: "rising",
+    structure: "bullish",
+    volatility: "low_squeeze",
+  })),
+  tags: [
+    { tag_type: "squeeze_bullish_above", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" },
   ],
 };

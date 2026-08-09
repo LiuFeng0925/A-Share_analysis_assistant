@@ -6,6 +6,8 @@ import type {
   BarPeriod,
   BarRange,
   BarSeries,
+  BbiBollIndicator,
+  BollIndicator,
   KdjIndicator,
   MacdIndicator,
   Market,
@@ -13,7 +15,7 @@ import type {
   QualityStatus,
   StockQuote,
 } from "../api/types";
-import { KlineChart } from "../components/KlineChart";
+import { KlineChart, type BandOverlay } from "../components/KlineChart";
 import { usePolling } from "../hooks/usePolling";
 import { formatMarketNumber, formatShanghaiDateTime, isFiniteNumber } from "../utils/marketFormat";
 
@@ -38,6 +40,30 @@ const PERIODS = [
 
 const DEFAULT_PERIOD = PERIODS[6];
 const MARKETS = new Set<Market>(["SH", "SZ", "BJ"]);
+const BAND_OVERLAY_STORAGE_KEY = "stock-detail-band-overlay";
+
+const BOLL_TAG_LABELS: Record<string, string> = {
+  low_squeeze: "低波动收口",
+  extreme_squeeze: "极端收口",
+  upward_expansion: "向上扩张",
+  downward_expansion: "向下扩张",
+  upper_breakout: "上轨突破",
+  lower_breakdown: "下轨跌破",
+  upper_reentry: "回到上轨内",
+  lower_reclaim: "收回下轨内",
+  walk_upper: "沿上轨运行",
+  walk_lower: "沿下轨运行",
+  upper_touch_reject: "触及上轨后回落",
+  lower_touch_reclaim: "触及下轨后收回",
+  squeeze_bullish_above: "收口中轨上阳线",
+  squeeze_bearish_below: "收口中轨下阴线",
+  uptrend_upper_breakout: "上升趋势突破上轨",
+  downtrend_lower_breakdown: "下降趋势跌破下轨",
+  uptrend_upper_reentry: "上升趋势回到轨内",
+  downtrend_lower_reclaim: "下降趋势收回轨内",
+  continue_above_upper: "连续站上上轨",
+  continue_below_lower: "连续处于下轨外",
+};
 
 function asMarket(value: string | undefined): Market | null {
   return value && MARKETS.has(value as Market) ? (value as Market) : null;
@@ -143,6 +169,35 @@ function kdjQualityLabel(value: KdjIndicator["summary"]["quality"] | undefined) 
     error: "计算异常",
   } as const;
   return value ? labels[value] : "等待计算";
+}
+
+function bandPositionLabel(value: BollIndicator["summary"]["position"] | undefined) {
+  if (value === "above_upper") return "收盘价在上轨外";
+  if (value === "middle_to_upper") return "收盘价在中上轨间";
+  if (value === "lower_to_middle") return "收盘价在中下轨间";
+  if (value === "below_lower") return "收盘价在下轨外";
+  return "位置未知";
+}
+
+function bandVolatilityLabel(value: BollIndicator["summary"]["volatility"] | undefined) {
+  if (value === "low_squeeze") return "低波动收口";
+  if (value === "extreme_squeeze") return "极端收口";
+  if (value === "upward_expansion") return "向上扩张";
+  if (value === "downward_expansion") return "向下扩张";
+  return "波动常态";
+}
+
+function bbiStructureLabel(value: BbiBollIndicator["summary"]["structure"] | undefined) {
+  if (value === "bullish") return "多头结构";
+  if (value === "bearish") return "空头结构";
+  if (value === "rising_below") return "中轨向上但价在中轨下";
+  if (value === "falling_above") return "中轨向下但价在中轨上";
+  return "结构不明确";
+}
+
+function initialBandOverlay(): BandOverlay {
+  const saved = window.sessionStorage.getItem(BAND_OVERLAY_STORAGE_KEY);
+  return saved === "boll" || saved === "bbiboll" || saved === "none" ? saved : "boll";
 }
 
 function periodKey(market: Market, code: string, option: PeriodOption) {
@@ -354,26 +409,37 @@ export function StockDetailPage() {
   const [bars, setBars] = useState<BarSeries | null>(null);
   const [macd, setMacd] = useState<MacdIndicator | null>(null);
   const [kdj, setKdj] = useState<KdjIndicator | null>(null);
+  const [boll, setBoll] = useState<BollIndicator | null>(null);
+  const [bbiBoll, setBbiBoll] = useState<BbiBollIndicator | null>(null);
+  const [bandOverlay, setBandOverlay] = useState<BandOverlay>(initialBandOverlay);
   const [loadedBarsKey, setLoadedBarsKey] = useState<string | null>(null);
   const [stockLoading, setStockLoading] = useState(Boolean(market && code));
   const [macdLoading, setMacdLoading] = useState(Boolean(market && code));
   const [kdjLoading, setKdjLoading] = useState(Boolean(market && code));
+  const [bollLoading, setBollLoading] = useState(Boolean(market && code));
+  const [bbiBollLoading, setBbiBollLoading] = useState(Boolean(market && code));
   const [barsLoadingKey, setBarsLoadingKey] = useState<string | null>(null);
   const [barsRefreshingKey, setBarsRefreshingKey] = useState<string | null>(null);
   const [stockError, setStockError] = useState<string | null>(null);
   const [macdError, setMacdError] = useState<string | null>(null);
   const [kdjError, setKdjError] = useState<string | null>(null);
+  const [bollError, setBollError] = useState<string | null>(null);
+  const [bbiBollError, setBbiBollError] = useState<string | null>(null);
   const [barsError, setBarsError] = useState<{ key: string; message: string } | null>(null);
   const [barsRefreshError, setBarsRefreshError] = useState<{ key: string; message: string } | null>(null);
   const stockRequestSequence = useRef(0);
   const barsRequestSequence = useRef(0);
   const macdRequestSequence = useRef(0);
   const kdjRequestSequence = useRef(0);
+  const bollRequestSequence = useRef(0);
+  const bbiBollRequestSequence = useRef(0);
   const summaryRequestSequence = useRef(0);
   const barsRef = useRef<BarSeries | null>(null);
   const loadedBarsKeyRef = useRef<string | null>(null);
   const barsCacheRef = useRef(new Map<string, BarSeries>());
   const macdCacheRef = useRef(new Map<string, MacdIndicator>());
+  const bollCacheRef = useRef(new Map<string, BollIndicator>());
+  const bbiBollCacheRef = useRef(new Map<string, BbiBollIndicator>());
   const activeBarsRequestKeyRef = useRef<string | null>(null);
   const selectedBarsKeyRef = useRef<string | null>(null);
   const marketWasOpenRef = useRef(false);
@@ -390,8 +456,14 @@ export function StockDetailPage() {
       barsRequestSequence.current += 1;
       macdRequestSequence.current += 1;
       kdjRequestSequence.current += 1;
+      bollRequestSequence.current += 1;
+      bbiBollRequestSequence.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    window.sessionStorage.setItem(BAND_OVERLAY_STORAGE_KEY, bandOverlay);
+  }, [bandOverlay]);
 
   const loadStock = useCallback(async (signal?: AbortSignal, silent = false) => {
     if (!market || !code) return;
@@ -492,6 +564,56 @@ export function StockDetailPage() {
     }
   }, [code, market, selectedPeriod]);
 
+  const loadBoll = useCallback(async (signal?: AbortSignal, silent = false) => {
+    if (!market || !code) return;
+    const key = macdKey(market, code, selectedPeriod.period);
+    const cached = bollCacheRef.current.get(key);
+    const sequence = ++bollRequestSequence.current;
+    setBollLoading(true);
+    setBollError(null);
+    setBoll(cached ?? null);
+    try {
+      const next = await marketApi.getBollIndicator(market, code, selectedPeriod.period, { signal });
+      if (mounted.current && sequence === bollRequestSequence.current) {
+        bollCacheRef.current.set(key, next);
+        setBoll(next);
+      }
+    } catch (error) {
+      if (mounted.current && sequence === bollRequestSequence.current) {
+        if (isAbortError(error)) return;
+        const prefix = silent ? "BOLL 刷新失败" : "BOLL 加载失败";
+        setBollError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
+      }
+    } finally {
+      if (mounted.current && sequence === bollRequestSequence.current) setBollLoading(false);
+    }
+  }, [code, market, selectedPeriod]);
+
+  const loadBbiBoll = useCallback(async (signal?: AbortSignal, silent = false) => {
+    if (!market || !code) return;
+    const key = macdKey(market, code, selectedPeriod.period);
+    const cached = bbiBollCacheRef.current.get(key);
+    const sequence = ++bbiBollRequestSequence.current;
+    setBbiBollLoading(true);
+    setBbiBollError(null);
+    setBbiBoll(cached ?? null);
+    try {
+      const next = await marketApi.getBbiBollIndicator(market, code, selectedPeriod.period, { signal });
+      if (mounted.current && sequence === bbiBollRequestSequence.current) {
+        bbiBollCacheRef.current.set(key, next);
+        setBbiBoll(next);
+      }
+    } catch (error) {
+      if (mounted.current && sequence === bbiBollRequestSequence.current) {
+        if (isAbortError(error)) return;
+        const prefix = silent ? "BBIBOLL 刷新失败" : "BBIBOLL 加载失败";
+        setBbiBollError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
+      }
+    } finally {
+      if (mounted.current && sequence === bbiBollRequestSequence.current) setBbiBollLoading(false);
+    }
+  }, [code, market, selectedPeriod]);
+
   const loadBars = useCallback(async (signal?: AbortSignal) => {
     if (!market || !code) return;
     const key = periodKey(market, code, selectedPeriod);
@@ -569,6 +691,13 @@ export function StockDetailPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    void loadBoll(controller.signal);
+    void loadBbiBoll(controller.signal);
+    return () => controller.abort();
+  }, [loadBbiBoll, loadBoll]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     void loadBars(controller.signal);
     return () => controller.abort();
   }, [loadBars]);
@@ -590,6 +719,8 @@ export function StockDetailPage() {
           loadBars(signal),
           loadMacd(signal, true),
           loadKdj(signal, true),
+          loadBoll(signal, true),
+          loadBbiBoll(signal, true),
         ]);
       }
       if (!isOpen) setAutoRefreshEnabled(false);
@@ -602,7 +733,7 @@ export function StockDetailPage() {
         });
       }
     }
-  }, [loadBars, loadKdj, loadMacd, loadStock]);
+  }, [loadBars, loadBbiBoll, loadBoll, loadKdj, loadMacd, loadStock]);
 
   usePolling(pollIndicators, 60_000, {
     enabled: autoRefreshEnabled,
@@ -649,6 +780,12 @@ export function StockDetailPage() {
   const matchingKdj = kdj?.period === selectedPeriod.period ? kdj : null;
   const chartKdj = visibleBars && matchingKdj?.period === visibleBars.period ? matchingKdj : null;
   const kdjSummary = matchingKdj?.summary;
+  const matchingBoll = boll?.period === selectedPeriod.period ? boll : null;
+  const chartBoll = visibleBars && matchingBoll?.period === visibleBars.period ? matchingBoll : null;
+  const bollSummary = matchingBoll?.summary;
+  const matchingBbiBoll = bbiBoll?.period === selectedPeriod.period ? bbiBoll : null;
+  const chartBbiBoll = visibleBars && matchingBbiBoll?.period === visibleBars.period ? matchingBbiBoll : null;
+  const bbiBollSummary = matchingBbiBoll?.summary;
   const kdjSignalPoint = matchingKdj?.items.find(
     (item) => item.bar_time === kdjSummary?.signal_time,
   );
@@ -742,6 +879,8 @@ export function StockDetailPage() {
                   setBarsRefreshError(null);
                   setMacdError(null);
                   setKdjError(null);
+                  setBollError(null);
+                  setBbiBollError(null);
                   setSelectedPeriod(option);
                 }}
               >
@@ -754,6 +893,12 @@ export function StockDetailPage() {
             {barsRefreshing && <span role="status">正在刷新 K 线…</span>}
             {matchingRefreshError && <span className="refresh-error" role="alert">{matchingRefreshError}</span>}
           </div>
+        </div>
+        <div className="band-overlay-toolbar" role="group" aria-label="主图布林线">
+          <span>主图叠加</span>
+          <button type="button" aria-label="显示 BOLL" aria-pressed={bandOverlay === "boll"} onClick={() => setBandOverlay("boll")}>BOLL</button>
+          <button type="button" aria-label="显示 BBIBOLL" aria-pressed={bandOverlay === "bbiboll"} onClick={() => setBandOverlay("bbiboll")}>BBIBOLL</button>
+          <button type="button" aria-label="关闭布林线" aria-pressed={bandOverlay === "none"} onClick={() => setBandOverlay("none")}>关闭</button>
         </div>
 
         {visibleBars && (
@@ -789,12 +934,19 @@ export function StockDetailPage() {
               <span>可尝试切换其他周期或稍后重试。</span>
             </div>
           ) : visibleBars ? (
-            <KlineChart series={visibleBars} macd={chartMacd} kdj={chartKdj} />
+            <KlineChart
+              series={visibleBars}
+              macd={chartMacd}
+              kdj={chartKdj}
+              boll={chartBoll}
+              bbiBoll={chartBbiBoll}
+              bandOverlay={bandOverlay}
+            />
           ) : null}
         </div>
         <footer className="chart-note">
           <span>拖动图表或底部滑块可缩放查看区间</span>
-          <span>红涨绿跌；MACD 与 KDJ 跟随当前周期，KDJ 虚线为 20/80 区域边界</span>
+          <span>红涨绿跌；指标跟随当前周期，BOLL 与 BBIBOLL 可在主图互斥切换</span>
         </footer>
       </section>
       <aside className="indicator-panel" aria-label="技术指标结果">
@@ -896,6 +1048,73 @@ export function StockDetailPage() {
             </>
           ) : (
             <div className="indicator-state">暂无 KDJ 指标</div>
+          )}
+        </article>
+        <article className="indicator-card boll-card">
+          <header>
+            <div>
+              <span className="page-kicker">INDICATOR / {indicatorPeriodLabel(selectedPeriod)}</span>
+              <h2>BOLL 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+            </div>
+            <strong className={`indicator-quality ${bollSummary?.quality ?? "pending"}`}>
+              {macdQualityLabel(bollSummary?.quality)}
+            </strong>
+          </header>
+          {bollLoading && !matchingBoll ? (
+            <div className="indicator-state" role="status">正在计算 BOLL…</div>
+          ) : bollError && !matchingBoll ? (
+            <div className="indicator-state is-error" role="alert">{bollError}</div>
+          ) : bollSummary ? (
+            <section className="indicator-result-group" role="group" aria-label="BOLL 标签">
+              <span>BOLL 标签</span>
+              <div className="indicator-result-tags">
+                <strong className="indicator-tag is-neutral">{bandPositionLabel(bollSummary.position)}</strong>
+                <strong className="indicator-tag is-neutral">{bandVolatilityLabel(bollSummary.volatility)}</strong>
+                {matchingBoll.tags.map((tag) => (
+                  <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
+                    <strong className="indicator-tag is-neutral">{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
+                    <small>{formatShanghaiDateTime(tag.tag_time)}</small>
+                  </span>
+                ))}
+              </div>
+              {bollError && <span className="indicator-refresh-note" role="alert">{bollError}</span>}
+            </section>
+          ) : (
+            <div className="indicator-state">暂无 BOLL 指标</div>
+          )}
+        </article>
+        <article className="indicator-card bbiboll-card">
+          <header>
+            <div>
+              <span className="page-kicker">INDICATOR / {indicatorPeriodLabel(selectedPeriod)}</span>
+              <h2>BBIBOLL 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+            </div>
+            <strong className={`indicator-quality ${bbiBollSummary?.quality ?? "pending"}`}>
+              {macdQualityLabel(bbiBollSummary?.quality)}
+            </strong>
+          </header>
+          {bbiBollLoading && !matchingBbiBoll ? (
+            <div className="indicator-state" role="status">正在计算 BBIBOLL…</div>
+          ) : bbiBollError && !matchingBbiBoll ? (
+            <div className="indicator-state is-error" role="alert">{bbiBollError}</div>
+          ) : bbiBollSummary ? (
+            <section className="indicator-result-group" role="group" aria-label="BBIBOLL 标签">
+              <span>BBIBOLL 标签</span>
+              <div className="indicator-result-tags">
+                <strong className="indicator-tag is-neutral">{bandPositionLabel(bbiBollSummary.position)}</strong>
+                <strong className="indicator-tag is-neutral">{bbiStructureLabel(bbiBollSummary.structure)}</strong>
+                <strong className="indicator-tag is-neutral">{bandVolatilityLabel(bbiBollSummary.volatility)}</strong>
+                {matchingBbiBoll.tags.map((tag) => (
+                  <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
+                    <strong className="indicator-tag is-neutral">{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
+                    <small>{formatShanghaiDateTime(tag.tag_time)}</small>
+                  </span>
+                ))}
+              </div>
+              {bbiBollError && <span className="indicator-refresh-note" role="alert">{bbiBollError}</span>}
+            </section>
+          ) : (
+            <div className="indicator-state">暂无 BBIBOLL 指标</div>
           )}
         </article>
         <p className="indicator-disclaimer">

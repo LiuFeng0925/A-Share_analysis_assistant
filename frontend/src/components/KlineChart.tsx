@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as echarts from "echarts";
 import type { ECharts, EChartsOption } from "echarts";
-import type { BarSeries, KdjIndicator, MacdDivergence, MacdIndicator } from "../api/types";
+import type {
+  BarSeries,
+  BbiBollIndicator,
+  BollIndicator,
+  KdjIndicator,
+  MacdDivergence,
+  MacdIndicator,
+} from "../api/types";
 import {
   formatMarketNumber,
   formatShanghaiAxisLabel,
@@ -398,9 +405,20 @@ export function buildKlineOption(
   zoom: ZoomWindow = defaultZoomForSeries(series),
   macd?: MacdIndicator | null,
   kdj?: KdjIndicator | null,
+  boll?: BollIndicator | null,
+  bbiBoll?: BbiBollIndicator | null,
+  bandOverlay: BandOverlay = "none",
 ): EChartsOption {
   const activeMacd = macd?.period === series.period ? macd : null;
   const activeKdj = kdj?.period === series.period ? kdj : null;
+  const activeBoll = boll?.period === series.period ? boll : null;
+  const activeBbiBoll = bbiBoll?.period === series.period ? bbiBoll : null;
+  const activeBand = bandOverlay === "boll"
+    ? activeBoll
+    : bandOverlay === "bbiboll"
+      ? activeBbiBoll
+      : null;
+  const bandPrefix = bandOverlay === "bbiboll" ? "BBIBOLL" : "BOLL";
   const hasMacd = Boolean(activeMacd?.items.length);
   const hasKdj = Boolean(activeKdj?.items.length);
   const hasIndicators = hasMacd || hasKdj;
@@ -429,6 +447,10 @@ export function buildKlineOption(
   const kValues = categories.map((time) => kdjByTime.get(time)?.k_value ?? null);
   const dValues = categories.map((time) => kdjByTime.get(time)?.d_value ?? null);
   const jValues = categories.map((time) => kdjByTime.get(time)?.j_value ?? null);
+  const bandByTime = new Map(activeBand?.items.map((item) => [item.bar_time, item]) ?? []);
+  const bandUpper = categories.map((time) => bandByTime.get(time)?.upper ?? null);
+  const bandMiddle = categories.map((time) => bandByTime.get(time)?.middle ?? null);
+  const bandLower = categories.map((time) => bandByTime.get(time)?.lower ?? null);
   const kdjAxisIndex = hasMacd ? 3 : 2;
   const divergences = series.period === "1d" ? activeMacd?.divergences ?? [] : [];
   const kdjCrossLines = mergeVerticalLines(buildIndicatorCrossLines(
@@ -645,6 +667,40 @@ export function buildKlineOption(
         yAxisIndex: 1,
         data: volumes,
       },
+      ...(activeBand
+        ? [
+            {
+              name: `${bandPrefix} 上轨`,
+              type: "line" as const,
+              xAxisIndex: 0,
+              yAxisIndex: 0,
+              showSymbol: false,
+              smooth: true,
+              lineStyle: { width: 1.15, color: "#e5484d", opacity: 0.82 },
+              data: bandUpper,
+            },
+            {
+              name: `${bandPrefix} 中轨`,
+              type: "line" as const,
+              xAxisIndex: 0,
+              yAxisIndex: 0,
+              showSymbol: false,
+              smooth: true,
+              lineStyle: { width: 1.35, color: bandOverlay === "bbiboll" ? "#0f9f72" : "#3157d5" },
+              data: bandMiddle,
+            },
+            {
+              name: `${bandPrefix} 下轨`,
+              type: "line" as const,
+              xAxisIndex: 0,
+              yAxisIndex: 0,
+              showSymbol: false,
+              smooth: true,
+              lineStyle: { width: 1.15, color: "#16a36f", opacity: 0.82 },
+              data: bandLower,
+            },
+          ]
+        : []),
       ...(hasMacd
         ? [
             {
@@ -768,9 +824,21 @@ interface KlineChartProps {
   series: BarSeries;
   macd?: MacdIndicator | null;
   kdj?: KdjIndicator | null;
+  boll?: BollIndicator | null;
+  bbiBoll?: BbiBollIndicator | null;
+  bandOverlay?: BandOverlay;
 }
 
-export function KlineChart({ series, macd = null, kdj = null }: KlineChartProps) {
+export type BandOverlay = "boll" | "bbiboll" | "none";
+
+export function KlineChart({
+  series,
+  macd = null,
+  kdj = null,
+  boll = null,
+  bbiBoll = null,
+  bandOverlay = "none",
+}: KlineChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ECharts | null>(null);
   const initialZoom = defaultZoomForSeries(series);
@@ -822,8 +890,11 @@ export function KlineChart({ series, macd = null, kdj = null }: KlineChartProps)
     } else if (!manualZoomRef.current) {
       commitZoomWindow(defaultZoom);
     }
-    chartRef.current?.setOption(buildKlineOption(series, zoomRef.current, macd, kdj), true);
-  }, [commitZoomWindow, kdj, macd, series]);
+    chartRef.current?.setOption(
+      buildKlineOption(series, zoomRef.current, macd, kdj, boll, bbiBoll, bandOverlay),
+      true,
+    );
+  }, [bandOverlay, bbiBoll, boll, commitZoomWindow, kdj, macd, series]);
 
   const updateZoom = useCallback((nextStart: number, nextEnd: number) => {
     const boundedStart = Math.min(95, Math.max(0, nextStart));

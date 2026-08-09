@@ -3,6 +3,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { marketApi } from "../api/client";
 import {
+  bbiBollIndicatorFixture,
+  bollIndicatorFixture,
   dailyBarsFixture,
   kdjIndicatorFixture,
   macdIndicatorFixture,
@@ -21,6 +23,8 @@ vi.mock("../api/client", () => ({
     getStocks: vi.fn(),
     getMacdIndicator: vi.fn(),
     getKdjIndicator: vi.fn(),
+    getBollIndicator: vi.fn(),
+    getBbiBollIndicator: vi.fn(),
   },
 }));
 
@@ -29,18 +33,25 @@ vi.mock("../components/KlineChart", () => ({
     series,
     macd,
     kdj,
+    boll,
+    bbiBoll,
+    bandOverlay,
   }: {
     series: typeof dailyBarsFixture;
     macd?: typeof macdIndicatorFixture | null;
     kdj?: typeof kdjIndicatorFixture | null;
+    boll?: typeof bollIndicatorFixture | null;
+    bbiBoll?: typeof bbiBollIndicatorFixture | null;
+    bandOverlay?: "boll" | "bbiboll" | "none";
   }) => (
     <div data-testid="kline-chart">
-      {series.period}:{series.items.length}:{macd?.summary.recent_signal_label ?? "无 MACD"}:{kdj?.summary.recent_signal_label ?? "无 KDJ"}
+      {series.period}:{series.items.length}:{macd?.summary.recent_signal_label ?? "无 MACD"}:{kdj?.summary.recent_signal_label ?? "无 KDJ"}:{bandOverlay}:{boll?.summary.position ?? "无 BOLL"}:{bbiBoll?.summary.structure ?? "无 BBIBOLL"}
     </div>
   ),
 }));
 
 beforeEach(() => {
+  window.sessionStorage.clear();
   vi.mocked(marketApi.getStock).mockReset().mockResolvedValue(stockDetailFixture);
   vi.mocked(marketApi.getBars).mockReset().mockResolvedValue(dailyBarsFixture);
   vi.mocked(marketApi.getSummary).mockReset().mockResolvedValue(summaryFixture);
@@ -52,6 +63,8 @@ beforeEach(() => {
   });
   vi.mocked(marketApi.getMacdIndicator).mockReset().mockResolvedValue(macdIndicatorFixture);
   vi.mocked(marketApi.getKdjIndicator).mockReset().mockResolvedValue(kdjIndicatorFixture);
+  vi.mocked(marketApi.getBollIndicator).mockReset().mockResolvedValue(bollIndicatorFixture);
+  vi.mocked(marketApi.getBbiBollIndicator).mockReset().mockResolvedValue(bbiBollIndicatorFixture);
 });
 
 afterEach(() => {
@@ -109,6 +122,26 @@ test("详情页展示 MACD 结果并把日线指标传给 K 线副图", async ()
     "1d",
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
+});
+
+test("详情页加载两类布林指标，主图可互斥切换且右侧分别展示标签", async () => {
+  renderDetail();
+
+  expect(await screen.findByText("BOLL 指标 · 日K")).toBeInTheDocument();
+  expect(screen.getByText("BBIBOLL 指标 · 日K")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "显示 BOLL" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByTestId("kline-chart")).toHaveTextContent("boll:above_upper:bullish");
+  expect(screen.getByRole("group", { name: "BOLL 标签" })).toHaveTextContent("上轨突破");
+  expect(screen.getByRole("group", { name: "BOLL 标签" })).toHaveTextContent("向上扩张");
+  expect(screen.getByRole("group", { name: "BBIBOLL 标签" })).toHaveTextContent("收口中轨上阳线");
+  expect(screen.getByRole("group", { name: "BBIBOLL 标签" })).toHaveTextContent("多头结构");
+
+  fireEvent.click(screen.getByRole("button", { name: "显示 BBIBOLL" }));
+  expect(screen.getByTestId("kline-chart")).toHaveTextContent("bbiboll:above_upper:bullish");
+  fireEvent.click(screen.getByRole("button", { name: "关闭布林线" }));
+  expect(screen.getByTestId("kline-chart")).toHaveTextContent("none:above_upper:bullish");
+  expect(marketApi.getBollIndicator).toHaveBeenCalledWith("SH", "600519", "1d", expect.any(Object));
+  expect(marketApi.getBbiBollIndicator).toHaveBeenCalledWith("SH", "600519", "1d", expect.any(Object));
 });
 
 test("5 日内 KDJ 先金叉且 MACD 随后金叉时展示关键提示", async () => {
@@ -308,12 +341,14 @@ test("切换到 30 分钟会同步请求 K 线、MACD 与 KDJ", async () => {
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("30m");
 });
 
-test("30 分钟在开市时每 60 秒静默刷新 K 线和两个指标", async () => {
+test("30 分钟在开市时每 60 秒静默刷新 K 线和四类指标", async () => {
   vi.useFakeTimers();
   vi.mocked(marketApi.getSummary).mockResolvedValue({ ...summaryFixture, market_status: "open" });
   vi.mocked(marketApi.getBars).mockResolvedValue({ ...dailyBarsFixture, period: "30m" });
   vi.mocked(marketApi.getMacdIndicator).mockResolvedValue({ ...macdIndicatorFixture, period: "30m" });
   vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({ ...kdjIndicatorFixture, period: "30m" });
+  vi.mocked(marketApi.getBollIndicator).mockResolvedValue({ ...bollIndicatorFixture, period: "30m" });
+  vi.mocked(marketApi.getBbiBollIndicator).mockResolvedValue({ ...bbiBollIndicatorFixture, period: "30m" });
   renderDetail();
   fireEvent.click(screen.getByRole("button", { name: "30分" }));
   await act(async () => Promise.resolve());
@@ -321,11 +356,15 @@ test("30 分钟在开市时每 60 秒静默刷新 K 线和两个指标", async (
   const barsBefore = vi.mocked(marketApi.getBars).mock.calls.length;
   const macdBefore = vi.mocked(marketApi.getMacdIndicator).mock.calls.length;
   const kdjBefore = vi.mocked(marketApi.getKdjIndicator).mock.calls.length;
+  const bollBefore = vi.mocked(marketApi.getBollIndicator).mock.calls.length;
+  const bbiBollBefore = vi.mocked(marketApi.getBbiBollIndicator).mock.calls.length;
   await act(async () => vi.advanceTimersByTimeAsync(60_000));
 
   expect(marketApi.getBars).toHaveBeenCalledTimes(barsBefore + 1);
   expect(marketApi.getMacdIndicator).toHaveBeenCalledTimes(macdBefore + 1);
   expect(marketApi.getKdjIndicator).toHaveBeenCalledTimes(kdjBefore + 1);
+  expect(marketApi.getBollIndicator).toHaveBeenCalledTimes(bollBefore + 1);
+  expect(marketApi.getBbiBollIndicator).toHaveBeenCalledTimes(bbiBollBefore + 1);
   expect(screen.queryByText("正在计算 KDJ…")).not.toBeInTheDocument();
 });
 

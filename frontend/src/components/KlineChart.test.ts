@@ -3,6 +3,8 @@ import * as echarts from "echarts";
 import { createElement } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  bbiBollIndicatorFixture,
+  bollIndicatorFixture,
   dailyBarsFixture,
   kdjIndicatorFixture,
   macdIndicatorFixture,
@@ -42,6 +44,39 @@ describe("KlineChart", () => {
     const yAxes = option.yAxis as Array<{ min?: number; scale?: boolean }>;
     expect(yAxes[0]).toEqual(expect.objectContaining({ scale: true }));
     expect(yAxes[1]).toEqual(expect.objectContaining({ min: 0 }));
+  });
+
+  test("BOLL 与 BBIBOLL 只会按当前选择叠加在 K 线主图", () => {
+    const bollOption = buildKlineOption(
+      dailyBarsFixture,
+      undefined,
+      macdIndicatorFixture,
+      kdjIndicatorFixture,
+      bollIndicatorFixture,
+      bbiBollIndicatorFixture,
+      "boll",
+    );
+    const bollSeries = bollOption.series as Array<{ name: string; yAxisIndex?: number }>;
+    expect(bollSeries.map((item) => item.name)).toEqual(expect.arrayContaining([
+      "BOLL 上轨", "BOLL 中轨", "BOLL 下轨",
+    ]));
+    expect(bollSeries.map((item) => item.name)).not.toContain("BBIBOLL 中轨");
+    expect(bollSeries.find((item) => item.name === "BOLL 中轨")?.yAxisIndex).toBe(0);
+
+    const bbiBollOption = buildKlineOption(
+      dailyBarsFixture,
+      undefined,
+      macdIndicatorFixture,
+      kdjIndicatorFixture,
+      bollIndicatorFixture,
+      bbiBollIndicatorFixture,
+      "bbiboll",
+    );
+    const bbiBollSeries = bbiBollOption.series as Array<{ name: string }>;
+    expect(bbiBollSeries.map((item) => item.name)).toEqual(expect.arrayContaining([
+      "BBIBOLL 上轨", "BBIBOLL 中轨", "BBIBOLL 下轨",
+    ]));
+    expect(bbiBollSeries.map((item) => item.name)).not.toContain("BOLL 中轨");
   });
 
   test("传入 MACD 时在 K 线下方绘制 DIFF、DEA 与红绿柱", () => {
