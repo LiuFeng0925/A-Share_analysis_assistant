@@ -137,6 +137,14 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
       { tag_type: "upper_breakout", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" },
     ],
   });
+  vi.mocked(marketApi.getBbiBollIndicator).mockResolvedValue({
+    ...bbiBollIndicatorFixture,
+    tags: [
+      ...bbiBollIndicatorFixture.tags,
+      { tag_type: "low_squeeze", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" },
+      { tag_type: "walk_upper", tag_time: "2026-08-04T15:00:00+08:00", is_intraday: false, recent_days: 0, quality: "ok" },
+    ],
+  });
   renderDetail();
 
   expect(await screen.findByText("BOLL 指标 · 日K")).toBeInTheDocument();
@@ -154,8 +162,9 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   expect(bollGroup).toHaveTextContent("上轨突破");
   expect(within(bollGroup).getByText("上轨突破")).toHaveClass("is-golden");
   expect(within(bollGroup).getByText("收盘价在上轨外")).toHaveClass("is-neutral");
-  expect(bollGroup).toHaveTextContent("向上扩张");
-  expect(bollGroup).toHaveTextContent("沿上轨运行");
+  expect(within(bollGroup).getAllByText("向上扩张")).toHaveLength(1);
+  expect(within(bollGroup).getAllByText("沿上轨运行")).toHaveLength(1);
+  expect(within(bollGroup).getByText("沿上轨运行").closest(".indicator-event-tag")).not.toBeNull();
   expect(bollGroup).toHaveTextContent("已确认");
   expect(bollGroup).not.toHaveTextContent("收回下轨内");
   expect(bollGroup.querySelectorAll(".indicator-event-tag")).toHaveLength(3);
@@ -163,6 +172,8 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   expect(bbiBollGroup).toHaveTextContent("收口中轨上阳线");
   expect(within(bbiBollGroup).getByText("BBI 中轨向上")).toHaveClass("is-golden");
   expect(within(bbiBollGroup).getByText("多头结构")).toHaveClass("is-golden");
+  expect(within(bbiBollGroup).getAllByText("低波动收口")).toHaveLength(1);
+  expect(within(bbiBollGroup).getAllByText("沿上轨运行")).toHaveLength(1);
 
   fireEvent.click(screen.getByRole("button", { name: "显示 BBIBOLL" }));
   expect(screen.getByRole("group", { name: "BBIBOLL 三轨图例" })).toBeInTheDocument();

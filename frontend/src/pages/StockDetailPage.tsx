@@ -234,6 +234,10 @@ function latestDistinctBandTags<T extends BollIndicator["tags"][number]>(tags: T
   return [...latestByType.values()].slice(0, 3);
 }
 
+function bandEventLabel(tagType: string) {
+  return BOLL_TAG_LABELS[tagType] ?? tagType;
+}
+
 function isRecentIndicatorEvent(recentDays: number | null | undefined) {
   return recentDays !== null
     && recentDays !== undefined
@@ -842,6 +846,10 @@ export function StockDetailPage() {
   const bbiBollRecentTags = latestDistinctBandTags(
     (matchingBbiBoll?.tags ?? []).filter((tag) => isRecentIndicatorEvent(tag.recent_days)),
   );
+  const bollRecentTagLabels = new Set(bollRecentTags.map((tag) => bandEventLabel(tag.tag_type)));
+  const bbiBollRecentTagLabels = new Set(
+    bbiBollRecentTags.map((tag) => bandEventLabel(tag.tag_type)),
+  );
   const kdjSignalPoint = matchingKdj?.items.find(
     (item) => item.bar_time === kdjSummary?.signal_time,
   );
@@ -1134,12 +1142,18 @@ export function StockDetailPage() {
             <section className="indicator-result-group" role="group" aria-label="BOLL 标签">
               <span>BOLL 标签</span>
               <div className="indicator-result-tags">
-                <strong className="indicator-tag is-neutral">{bandPositionLabel(bollSummary.position)}</strong>
-                <strong className={`indicator-tag ${bandTone(bollSummary.volatility)}`}>{bandVolatilityLabel(bollSummary.volatility)}</strong>
-                <strong className={`indicator-tag ${bandTone(bollSummary.run_state)}`}>{bandRunStateLabel(bollSummary.run_state)}</strong>
+                {!bollRecentTagLabels.has(bandPositionLabel(bollSummary.position)) && (
+                  <strong className="indicator-tag is-neutral">{bandPositionLabel(bollSummary.position)}</strong>
+                )}
+                {!bollRecentTagLabels.has(bandVolatilityLabel(bollSummary.volatility)) && (
+                  <strong className={`indicator-tag ${bandTone(bollSummary.volatility)}`}>{bandVolatilityLabel(bollSummary.volatility)}</strong>
+                )}
+                {!bollRecentTagLabels.has(bandRunStateLabel(bollSummary.run_state)) && (
+                  <strong className={`indicator-tag ${bandTone(bollSummary.run_state)}`}>{bandRunStateLabel(bollSummary.run_state)}</strong>
+                )}
                 {bollRecentTags.map((tag) => (
                   <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
-                    <strong className={`indicator-tag ${bandTone(tag.tag_type)}`}>{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
+                    <strong className={`indicator-tag ${bandTone(tag.tag_type)}`}>{bandEventLabel(tag.tag_type)}</strong>
                     <small>{formatShanghaiDateTime(tag.tag_time)} · {tag.is_intraday ? "盘中动态" : "已确认"}</small>
                   </span>
                 ))}
@@ -1167,14 +1181,24 @@ export function StockDetailPage() {
             <section className="indicator-result-group" role="group" aria-label="BBIBOLL 标签">
               <span>BBIBOLL 标签</span>
               <div className="indicator-result-tags">
-                <strong className="indicator-tag is-neutral">{bandPositionLabel(bbiBollSummary.position)}</strong>
-                <strong className={`indicator-tag ${bandTone(bbiBollSummary.middle_direction)}`}>{bbiDirectionLabel(bbiBollSummary.middle_direction)}</strong>
-                <strong className={`indicator-tag ${bandTone(bbiBollSummary.structure)}`}>{bbiStructureLabel(bbiBollSummary.structure)}</strong>
-                <strong className={`indicator-tag ${bandTone(bbiBollSummary.volatility)}`}>{bandVolatilityLabel(bbiBollSummary.volatility)}</strong>
-                <strong className={`indicator-tag ${bandTone(bbiBollSummary.run_state)}`}>{bandRunStateLabel(bbiBollSummary.run_state)}</strong>
+                {!bbiBollRecentTagLabels.has(bandPositionLabel(bbiBollSummary.position)) && (
+                  <strong className="indicator-tag is-neutral">{bandPositionLabel(bbiBollSummary.position)}</strong>
+                )}
+                {!bbiBollRecentTagLabels.has(bbiDirectionLabel(bbiBollSummary.middle_direction)) && (
+                  <strong className={`indicator-tag ${bandTone(bbiBollSummary.middle_direction)}`}>{bbiDirectionLabel(bbiBollSummary.middle_direction)}</strong>
+                )}
+                {!bbiBollRecentTagLabels.has(bbiStructureLabel(bbiBollSummary.structure)) && (
+                  <strong className={`indicator-tag ${bandTone(bbiBollSummary.structure)}`}>{bbiStructureLabel(bbiBollSummary.structure)}</strong>
+                )}
+                {!bbiBollRecentTagLabels.has(bandVolatilityLabel(bbiBollSummary.volatility)) && (
+                  <strong className={`indicator-tag ${bandTone(bbiBollSummary.volatility)}`}>{bandVolatilityLabel(bbiBollSummary.volatility)}</strong>
+                )}
+                {!bbiBollRecentTagLabels.has(bandRunStateLabel(bbiBollSummary.run_state)) && (
+                  <strong className={`indicator-tag ${bandTone(bbiBollSummary.run_state)}`}>{bandRunStateLabel(bbiBollSummary.run_state)}</strong>
+                )}
                 {bbiBollRecentTags.map((tag) => (
                   <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
-                    <strong className={`indicator-tag ${bandTone(tag.tag_type)}`}>{BOLL_TAG_LABELS[tag.tag_type] ?? tag.tag_type}</strong>
+                    <strong className={`indicator-tag ${bandTone(tag.tag_type)}`}>{bandEventLabel(tag.tag_type)}</strong>
                     <small>{formatShanghaiDateTime(tag.tag_time)} · {tag.is_intraday ? "盘中动态" : "已确认"}</small>
                   </span>
                 ))}
