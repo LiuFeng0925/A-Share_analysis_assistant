@@ -111,11 +111,69 @@ test("详情页展示 MACD 结果并把日线指标传给 K 线副图", async ()
   );
 });
 
-test("详情页用紧凑交互样式展示 KDJ 交叉、区域和信号时间", async () => {
+test("5 日内 KDJ 先金叉且 MACD 随后金叉时展示关键提示", async () => {
+  vi.mocked(marketApi.getMacdIndicator).mockResolvedValue({
+    ...macdIndicatorFixture,
+    summary: {
+      ...macdIndicatorFixture.summary,
+      signal_type: "golden_cross",
+      signal_date: "2026-08-04",
+      recent_signal_days: 1,
+      recent_signal_label: "近 3 日金叉",
+    },
+  });
+  vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({
+    ...kdjIndicatorFixture,
+    summary: {
+      ...kdjIndicatorFixture.summary,
+      signal_type: "golden_cross",
+      signal_time: "2026-08-02T15:00:00+08:00",
+      recent_signal_days: 3,
+      recent_signal_label: "近 5 日金叉",
+    },
+  });
+
+  renderDetail();
+
+  const insight = await screen.findByLabelText("关键提示");
+  expect(insight).toHaveTextContent("关键提示");
+  expect(insight).toHaveTextContent("MACD+KDJ 双金叉");
+  expect(insight).toHaveTextContent("5 日内 KDJ 先金叉，MACD 随后金叉");
+});
+
+test("KDJ 晚于 MACD 金叉时不展示双金叉关键提示", async () => {
+  vi.mocked(marketApi.getMacdIndicator).mockResolvedValue({
+    ...macdIndicatorFixture,
+    summary: {
+      ...macdIndicatorFixture.summary,
+      signal_type: "golden_cross",
+      signal_date: "2026-08-02",
+      recent_signal_days: 3,
+    },
+  });
+  vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({
+    ...kdjIndicatorFixture,
+    summary: {
+      ...kdjIndicatorFixture.summary,
+      signal_type: "golden_cross",
+      signal_time: "2026-08-04T15:00:00+08:00",
+      recent_signal_days: 1,
+    },
+  });
+
   renderDetail();
 
   expect(await screen.findByText("KDJ 指标 · 日K")).toBeInTheDocument();
-  expect(screen.getByText("KDJ 交叉")).toBeInTheDocument();
+  expect(screen.queryByLabelText("关键提示")).not.toBeInTheDocument();
+});
+
+test("详情页用紧凑交互样式展示 KDJ 标签和信号时间", async () => {
+  renderDetail();
+
+  expect(await screen.findByText("KDJ 指标 · 日K")).toBeInTheDocument();
+  expect(screen.getByText("KDJ 标签")).toBeInTheDocument();
+  expect(screen.queryByText("KDJ 交叉")).not.toBeInTheDocument();
+  expect(screen.queryByText("KDJ 区域")).not.toBeInTheDocument();
   expect(screen.queryByText("K 18.20")).not.toBeInTheDocument();
   expect(screen.queryByText("D 17.10")).not.toBeInTheDocument();
   expect(screen.queryByText("J 20.40")).not.toBeInTheDocument();
@@ -131,6 +189,44 @@ test("详情页用紧凑交互样式展示 KDJ 交叉、区域和信号时间", 
     "1d",
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
+});
+
+test("KDJ J 值大于 100 时展示短期偏热标签", async () => {
+  vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({
+    ...kdjIndicatorFixture,
+    summary: {
+      ...kdjIndicatorFixture.summary,
+      current_zone: "neutral",
+      j_value: 108.6,
+    },
+  });
+
+  renderDetail();
+
+  expect(await screen.findByText("KDJ 指标 · 日K")).toBeInTheDocument();
+  const region = screen.getByLabelText("KDJ 标签");
+  expect(within(region).queryByText("普通区")).not.toBeInTheDocument();
+  expect(within(region).getByText("J>100 短期偏热")).toBeInTheDocument();
+  expect(screen.queryByText("短期动能极端")).not.toBeInTheDocument();
+});
+
+test("KDJ J 值小于 0 时展示短期偏冷标签", async () => {
+  vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({
+    ...kdjIndicatorFixture,
+    summary: {
+      ...kdjIndicatorFixture.summary,
+      current_zone: "neutral",
+      j_value: -3.2,
+    },
+  });
+
+  renderDetail();
+
+  expect(await screen.findByText("KDJ 指标 · 日K")).toBeInTheDocument();
+  const region = screen.getByLabelText("KDJ 标签");
+  expect(within(region).queryByText("普通区")).not.toBeInTheDocument();
+  expect(within(region).getByText("J<0 短期偏冷")).toBeInTheDocument();
+  expect(screen.queryByText("短期动能极端")).not.toBeInTheDocument();
 });
 
 test("KDJ 信号状态跟随交叉柱，不被后续动态柱误标为盘中信号", async () => {
@@ -241,7 +337,7 @@ test("KDJ 静默刷新失败时保留上次成功结果", async () => {
     .mockRejectedValueOnce(new Error("KDJ 临时失败"));
   renderDetail();
   await act(async () => Promise.resolve());
-  expect(screen.getByText("KDJ 交叉")).toBeInTheDocument();
+  expect(screen.getByText("KDJ 标签")).toBeInTheDocument();
   expect(screen.getByText("盘中金叉")).toBeInTheDocument();
 
   await act(async () => vi.advanceTimersByTimeAsync(60_000));

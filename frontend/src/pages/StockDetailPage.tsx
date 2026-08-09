@@ -118,8 +118,14 @@ function macdQualityLabel(value: MacdIndicator["summary"]["quality"] | undefined
 function kdjZoneLabel(value: KdjIndicator["summary"]["current_zone"] | undefined) {
   if (value === "oversold") return "超卖区";
   if (value === "overbought") return "超买区";
-  if (value === "neutral") return "普通区";
-  return "区域未知";
+  return null;
+}
+
+function kdjExtremeJLabel(value: number | null | undefined) {
+  if (!isFiniteNumber(value)) return null;
+  if (value > 100) return "J>100 短期偏热";
+  if (value < 0) return "J<0 短期偏冷";
+  return null;
 }
 
 function kdjSignalZoneLabel(value: KdjIndicator["summary"]["signal_zone"] | undefined) {
@@ -150,6 +156,36 @@ function macdKey(market: Market, code: string, period: BarPeriod) {
 function indicatorPeriodLabel(option: PeriodOption) {
   if (option.label === "今日") return "今日 1分";
   return option.label;
+}
+
+function signalTimeValue(value: string | null | undefined, dateOnlyAsClose = false) {
+  if (!value) return null;
+  const normalized = dateOnlyAsClose && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? `${value}T15:00:00+08:00`
+    : value;
+  const timestamp = new Date(normalized).getTime();
+  return Number.isNaN(timestamp) ? null : timestamp;
+}
+
+function isRecentGolden(signal: "none" | "golden_cross" | "death_cross", days: number | null | undefined) {
+  return signal === "golden_cross" && isFiniteNumber(days) && days <= 5;
+}
+
+function keyInsightFor(
+  option: PeriodOption,
+  macdSummary: MacdIndicator["summary"] | undefined,
+  kdjSummary: KdjIndicator["summary"] | undefined,
+) {
+  if (option.period !== "1d" || !macdSummary || !kdjSummary) return null;
+  if (!isRecentGolden(macdSummary.signal_type, macdSummary.recent_signal_days)) return null;
+  if (!isRecentGolden(kdjSummary.signal_type, kdjSummary.recent_signal_days)) return null;
+  const macdSignalTime = signalTimeValue(macdSummary.signal_date, true);
+  const kdjSignalTime = signalTimeValue(kdjSummary.signal_time);
+  if (macdSignalTime === null || kdjSignalTime === null || kdjSignalTime > macdSignalTime) return null;
+  return {
+    title: "MACD+KDJ 双金叉",
+    detail: "5 日内 KDJ 先金叉，MACD 随后金叉，留意买点形成",
+  };
 }
 
 function readableError(error: unknown, scope: "股票" | "K 线") {
@@ -619,8 +655,9 @@ export function StockDetailPage() {
   const kdjSignalIsIntraday = Boolean(
     kdjSummary?.signal_time && (kdjSignalPoint?.is_intraday ?? kdjSummary.is_intraday),
   );
-  const hasExtremeJ = isFiniteNumber(kdjSummary?.j_value)
-    && (kdjSummary.j_value > 100 || kdjSummary.j_value < 0);
+  const extremeJLabel = kdjExtremeJLabel(kdjSummary?.j_value);
+  const kdjZone = kdjZoneLabel(kdjSummary?.current_zone);
+  const keyInsight = keyInsightFor(selectedPeriod, macdSummary, kdjSummary);
   const dailyDivergences = selectedPeriod.period === "1d"
     ? [...(matchingMacd?.divergences ?? [])].sort((left, right) => (
       right.pivot_time.localeCompare(left.pivot_time)
@@ -663,10 +700,21 @@ export function StockDetailPage() {
             {marketSummary?.stale && <strong className="is-warning">市场摘要已过期</strong>}
           </div>
         </div>
-        {stockError && (
-          <div className="stock-error" role="alert">
-            <span>{stockError}</span>
-            <button type="button" onClick={() => void loadStock()}>重新加载股票</button>
+        {(keyInsight || stockError) && (
+          <div className="detail-header-side">
+            {keyInsight && (
+              <aside className="key-insight-strip" aria-label="关键提示">
+                <span>关键提示</span>
+                <strong>{keyInsight.title}</strong>
+                <small>{keyInsight.detail}</small>
+              </aside>
+            )}
+            {stockError && (
+              <div className="stock-error" role="alert">
+                <span>{stockError}</span>
+                <button type="button" onClick={() => void loadStock()}>重新加载股票</button>
+              </div>
+            )}
           </div>
         )}
       </header>
@@ -819,8 +867,8 @@ export function StockDetailPage() {
             <div className="indicator-state is-error" role="alert">{kdjError}</div>
           ) : kdjSummary ? (
             <>
-              <section className="indicator-result-group" aria-label="KDJ 交叉">
-                <span>KDJ 交叉</span>
+              <section className="indicator-result-group" aria-label="KDJ 标签">
+                <span>KDJ 标签</span>
                 <div className="indicator-result-tags">
                   <strong className={`indicator-tag ${macdSignalTone(kdjSummary.signal_type)}`}>
                     {kdjSummary.recent_signal_label}
@@ -828,6 +876,8 @@ export function StockDetailPage() {
                   <strong className="indicator-tag is-neutral">
                     {kdjSignalZoneLabel(kdjSummary.signal_zone)}
                   </strong>
+                  {kdjZone && <strong className="indicator-tag is-neutral">{kdjZone}</strong>}
+                  {extremeJLabel && <strong className="indicator-tag is-neutral">{extremeJLabel}</strong>}
                   <span className="indicator-meta-text">
                     {kdjSummary.signal_type === "none" || !kdjSummary.signal_time
                       ? "暂无信号时间"
@@ -840,15 +890,6 @@ export function StockDetailPage() {
                         ? "盘中动态"
                         : "已确认"}
                   </span>
-                </div>
-              </section>
-              <section className="indicator-result-group" aria-label="KDJ 区域">
-                <span>KDJ 区域</span>
-                <div className="indicator-result-tags">
-                  <strong className="indicator-tag is-neutral">
-                    {kdjZoneLabel(kdjSummary.current_zone)}
-                  </strong>
-                  {hasExtremeJ && <strong className="indicator-tag is-neutral">短期动能极端</strong>}
                 </div>
               </section>
               {kdjError && <span className="indicator-refresh-note" role="alert">{kdjError}</span>}
