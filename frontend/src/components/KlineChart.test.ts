@@ -56,12 +56,23 @@ describe("KlineChart", () => {
       bbiBollIndicatorFixture,
       "boll",
     );
-    const bollSeries = bollOption.series as Array<{ name: string; yAxisIndex?: number }>;
+    type BandSeries = {
+      name: string;
+      yAxisIndex?: number;
+      lineStyle?: { color?: string };
+    };
+    const bandColors = (items: BandSeries[], prefix: "BOLL" | "BBIBOLL") => [
+      items.find((item) => item.name === `${prefix} 上轨`)?.lineStyle?.color,
+      items.find((item) => item.name === `${prefix} 中轨`)?.lineStyle?.color,
+      items.find((item) => item.name === `${prefix} 下轨`)?.lineStyle?.color,
+    ];
+    const bollSeries = bollOption.series as BandSeries[];
     expect(bollSeries.map((item) => item.name)).toEqual(expect.arrayContaining([
       "BOLL 上轨", "BOLL 中轨", "BOLL 下轨",
     ]));
     expect(bollSeries.map((item) => item.name)).not.toContain("BBIBOLL 中轨");
     expect(bollSeries.find((item) => item.name === "BOLL 中轨")?.yAxisIndex).toBe(0);
+    expect(bandColors(bollSeries, "BOLL")).toEqual(["#e5484d", "#3157d5", "#16a36f"]);
     const bollTooltip = (bollOption.tooltip as {
       formatter: (params: Array<{ dataIndex: number }>) => string;
     }).formatter([{ dataIndex: 0 }]);
@@ -78,11 +89,12 @@ describe("KlineChart", () => {
       bbiBollIndicatorFixture,
       "bbiboll",
     );
-    const bbiBollSeries = bbiBollOption.series as Array<{ name: string }>;
+    const bbiBollSeries = bbiBollOption.series as BandSeries[];
     expect(bbiBollSeries.map((item) => item.name)).toEqual(expect.arrayContaining([
       "BBIBOLL 上轨", "BBIBOLL 中轨", "BBIBOLL 下轨",
     ]));
     expect(bbiBollSeries.map((item) => item.name)).not.toContain("BOLL 中轨");
+    expect(bandColors(bbiBollSeries, "BBIBOLL")).toEqual(["#e5484d", "#3157d5", "#16a36f"]);
   });
 
   test("传入 MACD 时在 K 线下方绘制 DIFF、DEA 与红绿柱", () => {

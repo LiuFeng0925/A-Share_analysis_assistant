@@ -702,7 +702,7 @@ export function buildKlineOption(
               yAxisIndex: 0,
               showSymbol: false,
               smooth: true,
-              lineStyle: { width: 1.35, color: bandOverlay === "bbiboll" ? "#0f9f72" : "#3157d5" },
+              lineStyle: { width: 1.35, color: "#3157d5" },
               data: bandMiddle,
             },
             {
