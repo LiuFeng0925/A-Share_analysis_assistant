@@ -4,11 +4,12 @@ type IndicatorManual = {
   subtitle: string;
   status: "已接入" | "即将接入";
   essence: string;
+  formulas: string[];
   why: string;
   howToRead: string[];
   caution: string;
   systemUsage: string;
-  illustration: "macd" | "kdj" | "boll";
+  illustration: "macd" | "kdj" | "boll" | "bbiboll";
 };
 
 const indicatorManuals: IndicatorManual[] = [
@@ -19,6 +20,7 @@ const indicatorManuals: IndicatorManual[] = [
     status: "已接入",
     essence:
       "MACD 的本质是两条指数均线之间的速度差。DIFF 看短期均线和长期均线的距离，DEA 是 DIFF 的平滑线，红绿柱则把两者的差值可视化。",
+    formulas: ["DIFF = EMA(收盘价, 12) − EMA(收盘价, 26)", "DEA = EMA(DIFF, 9)", "MACD 柱 = 2 × (DIFF − DEA)"],
     why:
       "价格上涨本身不等于趋势变强，真正值得关注的是短期价格重心是否持续快于长期价格重心。MACD 把这种“趋势加速度”压缩成 DIFF、DEA 和柱体，方便观察趋势从弱到强、从强转弱的过程。",
     howToRead: [
@@ -40,6 +42,7 @@ const indicatorManuals: IndicatorManual[] = [
     status: "已接入",
     essence:
       "KDJ 的本质是把当前收盘价放回最近一段高低价区间里观察：越靠近区间高位，短期越热；越靠近区间低位，短期越冷。J 线比 K、D 更敏感，容易提前放大短线情绪。",
+    formulas: ["RSV = (收盘价 − 9期最低价) ÷ (9期最高价 − 9期最低价) × 100", "K = 前一 K × 2/3 + RSV × 1/3", "D = 前一 D × 2/3 + K × 1/3；J = 3K − 2D"],
     why:
       "很多短线波动不是趋势改变，而是价格在近期区间里的情绪摆动。KDJ 用区间位置衡量这种摆动，所以它能帮助我们识别短期过热、过冷和反弹尝试。",
     howToRead: [
@@ -56,11 +59,12 @@ const indicatorManuals: IndicatorManual[] = [
   },
   {
     id: "boll",
-    title: "布林线 BOLL",
+    title: "标准布林线 BOLL",
     subtitle: "波动通道：看价格相对均值是否偏离太远",
-    status: "即将接入",
+    status: "已接入",
     essence:
       "布林线的本质是一条中轨均线加上下两条波动边界。中轨代表近期价格重心，上下轨通常由标准差计算，代表价格围绕均值波动的正常范围。",
+    formulas: ["MID = MA(收盘价, 20)", "σ = 最近 20 根收盘价的总体标准差", "UP = MID + 2σ；LOW = MID − 2σ", "%B = (收盘价 − LOW) ÷ (UP − LOW)；带宽 = (UP − LOW) ÷ MID"],
     why:
       "价格不会永远贴着均值走，也不会无限偏离均值。布林线把“均值”和“波动范围”画在同一张图上，因此能同时观察趋势方向、波动放大和价格是否过度偏离。",
     howToRead: [
@@ -72,15 +76,38 @@ const indicatorManuals: IndicatorManual[] = [
     caution:
       "布林线不是支撑压力的绝对边界。趋势很强时，价格可以长时间贴着上轨或下轨运行；震荡时，轨道又可能频繁被假突破。",
     systemUsage:
-      "后续系统会接入布林线中轨、上轨、下轨、通道宽度和收口/开口状态，用于筛选波动压缩后的突破机会。",
+      "当前系统已支持 BOLL 多周期主图叠加、价格位置、收口/扩张、突破/跌破、回归轨内和沿轨运行标签；列表筛选统一使用日 K。",
     illustration: "boll",
+  },
+  {
+    id: "bbiboll",
+    title: "多空布林线 BBIBOLL",
+    subtitle: "多周期价格重心：看中轨方向、价格结构与波动边界",
+    status: "已接入",
+    essence:
+      "BBIBOLL 用 3、6、12、24 期四条均线的平均值 BBI 作为中轨，再围绕 BBI 建立波动通道。它比单一 20 日均线更强调短中期价格重心是否一致。",
+    formulas: ["BBI = (MA3 + MA6 + MA12 + MA24) ÷ 4", "σBBI = 最近 11 根 BBI 的样本标准差", "UP = BBI + 6σBBI；LOW = BBI − 6σBBI"],
+    why:
+      "中轨方向反映多个周期价格重心的合力，收盘价在中轨上方或下方反映当前价格与这股合力的相对位置。通道收口时波动压缩，随后价格实体落在中轨哪一侧，可以作为方向观察线索；突破轨道则表示偏离显著，但不自动等于反转。",
+    howToRead: [
+      "中轨向上且收盘价在中轨上方，系统标为多头结构；中轨向下且收盘价在中轨下方，标为空头结构。",
+      "收口阶段，阳线实体完整位于中轨上方或阴线实体完整位于中轨下方，会分别形成方向观察标签。",
+      "上升结构突破上轨、下降结构跌破下轨，表示趋势与波动同时放大；需要观察能否延续。",
+      "突破后 1—3 根回到轨内，或连续两根处在轨外，会分别标记回归和延续状态。",
+    ],
+    caution:
+      "BBI 中轨向上不等于价格一定上涨，向下也不等于一定下跌。中轨方向与价格位置应组合阅读；轨外行情既可能是趋势加速，也可能是短期过度偏离。",
+    systemUsage:
+      "当前系统已支持 BBIBOLL 多周期主图切换、多空结构、收口中轨上下阳阴线、趋势突破/跌破、回归轨内与轨外延续标签；列表筛选统一使用日 K。",
+    illustration: "bbiboll",
   },
 ];
 
 function ManualIllustration({ type }: { type: IndicatorManual["illustration"] }) {
   if (type === "macd") return <MacdIllustration />;
   if (type === "kdj") return <KdjIllustration />;
-  return <BollIllustration />;
+  if (type === "boll") return <BollIllustration />;
+  return <BbiBollIllustration />;
 }
 
 function MacdIllustration() {
@@ -151,6 +178,24 @@ function BollIllustration() {
   );
 }
 
+function BbiBollIllustration() {
+  return (
+    <svg className="indicator-illustration" role="img" aria-label="多空布林线指标图示" viewBox="0 0 520 300">
+      <rect width="520" height="300" rx="18" fill="#f8fafc" />
+      <rect x="36" y="32" width="448" height="210" rx="12" fill="#fff" stroke="#dbe4f0" />
+      <path d="M58 196 C112 182 152 164 198 160 C250 156 286 130 330 108 C374 86 414 76 462 58" fill="none" stroke="#0f9f72" strokeWidth="4" strokeLinecap="round" />
+      <path d="M58 158 C112 144 152 128 198 124 C250 120 286 94 330 72 C374 50 414 46 462 40" fill="none" stroke="#e5484d" strokeWidth="2.5" strokeLinecap="round" opacity="0.55" />
+      <path d="M58 234 C112 220 152 200 198 196 C250 192 286 166 330 144 C374 122 414 106 462 76" fill="none" stroke="#16a36f" strokeWidth="2.5" strokeLinecap="round" opacity="0.55" />
+      <path d="M58 212 C92 204 124 194 158 180 C192 166 222 174 252 150 C284 124 310 128 342 100 C374 72 406 84 462 54" fill="none" stroke="#3157d5" strokeWidth="4" strokeLinecap="round" />
+      <circle cx="342" cy="100" r="6" fill="#3157d5" />
+      <text x="352" y="104" fill="#3157d5" fontSize="12" fontWeight="700">中轨上方阳线</text>
+      <text x="58" y="58" fill="#172033" fontSize="13" fontWeight="700">BBI 中轨方向 + 上下波动轨</text>
+      <text x="58" y="84" fill="#08764d" fontSize="12">中轨向上、收盘价在中轨上 = 多头结构</text>
+      <text x="52" y="270" fill="#687386" fontSize="12">看法：BBIBOLL 先看多周期中轨方向，再看价格在中轨哪一侧和轨外行为。</text>
+    </svg>
+  );
+}
+
 export function IndicatorManualPage() {
   return (
     <div className="indicator-manual-page">
@@ -194,6 +239,14 @@ export function IndicatorManualPage() {
                 <div>
                   <dt>指标本质</dt>
                   <dd>{indicator.essence}</dd>
+                </div>
+                <div>
+                  <dt>计算公式</dt>
+                  <dd>
+                    <ul className="manual-formulas">
+                      {indicator.formulas.map((formula) => <li key={formula}>{formula}</li>)}
+                    </ul>
+                  </dd>
                 </div>
                 <div>
                   <dt>为什么能说明问题</dt>
