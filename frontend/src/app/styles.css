@@ -360,7 +360,7 @@ tr:focus-visible {
   z-index: 30;
   top: calc(100% - 2px);
   left: 16px;
-  width: min(760px, calc(100vw - 250px));
+  width: min(980px, calc(100vw - 250px));
   max-height: min(720px, calc(100vh - 190px));
   overflow: auto;
   background: var(--surface);
