@@ -2,7 +2,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from a_share_radar.domain.indicators import KdjQuality, KdjSignal, MacdQuality
+from a_share_radar.domain.indicators import BandQuality, KdjQuality, KdjSignal, MacdQuality
 from a_share_radar.domain.models import Bar, Market, QualityStatus, QuoteSnapshot, Stock
 from a_share_radar.services.indicator_service import (
     MACD_DIVERGENCE_ALGORITHM_VERSION,
@@ -324,6 +324,30 @@ async def test_indicator_service_refreshes_requested_period_kdj(repository):
     assert calculation.summary.period == "5m"
     assert calculation.summary.quality is KdjQuality.PARTIAL
     assert calculation.summary.market_time == bars[-1].bar_time
+
+
+async def test_indicator_service_按需准备同一周期K线并刷新两类布林指标(repository):
+    now = datetime(2026, 7, 11, 15, 0, tzinfo=TZ)
+    repository.upsert_stocks([Stock("600519", Market.SH, "贵州茅台")])
+    repository.replace_trading_days({now.date()})
+    bars = [five_minute_bar(index, 10.0 + index * 0.02) for index in range(180)]
+    stock = repository.get_stock(Market.SH, "600519")
+    assert stock is not None
+    bar_service = RecordingBarService(repository, bars)
+    service = IndicatorService(repository, bar_service)
+
+    boll = await service.get_stock_boll(stock, now, market_open=True, period="5m")
+    bbiboll = await service.get_stock_bbiboll(stock, now, market_open=True, period="5m")
+
+    assert boll is not None
+    assert bbiboll is not None
+    assert boll.summary.quality is not BandQuality.INSUFFICIENT
+    assert bbiboll.summary.quality is not BandQuality.INSUFFICIENT
+    assert boll.summary.period == bbiboll.summary.period == "5m"
+    assert bar_service.calls == [
+        (Market.SH, "600519", "5m", "60d", "qfq"),
+        (Market.SH, "600519", "5m", "60d", "qfq"),
+    ]
 
 
 async def test_indicator_service_refreshes_daily_kdj_from_latest_quote(repository):

@@ -189,6 +189,112 @@ CREATE TABLE IF NOT EXISTS indicator_kdj_series (
   PRIMARY KEY (market, code, period, bar_time)
 );
 
+CREATE TABLE IF NOT EXISTS indicator_boll_latest (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  calculated_at TIMESTAMPTZ NOT NULL,
+  market_time TIMESTAMPTZ,
+  middle DOUBLE,
+  upper DOUBLE,
+  lower DOUBLE,
+  bandwidth DOUBLE,
+  percent_b DOUBLE,
+  position VARCHAR NOT NULL,
+  volatility VARCHAR NOT NULL,
+  run_state VARCHAR NOT NULL,
+  status VARCHAR NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period)
+);
+
+CREATE TABLE IF NOT EXISTS indicator_boll_series (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  bar_time TIMESTAMPTZ NOT NULL,
+  middle DOUBLE NOT NULL,
+  upper DOUBLE NOT NULL,
+  lower DOUBLE NOT NULL,
+  bandwidth DOUBLE,
+  percent_b DOUBLE NOT NULL,
+  position VARCHAR NOT NULL,
+  volatility VARCHAR NOT NULL,
+  run_state VARCHAR NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period, bar_time)
+);
+
+CREATE TABLE IF NOT EXISTS indicator_boll_tag (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  tag_type VARCHAR NOT NULL,
+  tag_time TIMESTAMPTZ NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  recent_days INTEGER,
+  calculated_at TIMESTAMPTZ NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period, tag_type, tag_time)
+);
+
+CREATE TABLE IF NOT EXISTS indicator_bbiboll_latest (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  calculated_at TIMESTAMPTZ NOT NULL,
+  market_time TIMESTAMPTZ,
+  middle DOUBLE,
+  upper DOUBLE,
+  lower DOUBLE,
+  bandwidth DOUBLE,
+  percent_b DOUBLE,
+  position VARCHAR NOT NULL,
+  volatility VARCHAR NOT NULL,
+  run_state VARCHAR NOT NULL,
+  middle_direction VARCHAR NOT NULL,
+  structure VARCHAR NOT NULL,
+  status VARCHAR NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period)
+);
+
+CREATE TABLE IF NOT EXISTS indicator_bbiboll_series (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  bar_time TIMESTAMPTZ NOT NULL,
+  middle DOUBLE NOT NULL,
+  upper DOUBLE NOT NULL,
+  lower DOUBLE NOT NULL,
+  bandwidth DOUBLE,
+  percent_b DOUBLE NOT NULL,
+  position VARCHAR NOT NULL,
+  volatility VARCHAR NOT NULL,
+  run_state VARCHAR NOT NULL,
+  middle_direction VARCHAR NOT NULL,
+  structure VARCHAR NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period, bar_time)
+);
+
+CREATE TABLE IF NOT EXISTS indicator_bbiboll_tag (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  tag_type VARCHAR NOT NULL,
+  tag_time TIMESTAMPTZ NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  recent_days INTEGER,
+  calculated_at TIMESTAMPTZ NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period, tag_type, tag_time)
+);
+
 CREATE TABLE IF NOT EXISTS indicator_macd_divergence (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,

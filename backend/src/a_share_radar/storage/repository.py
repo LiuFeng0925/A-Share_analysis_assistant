@@ -10,6 +10,22 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from a_share_radar.domain.indicators import (
+    BandPosition,
+    BandQuality,
+    BandRunState,
+    BandVolatility,
+    BbiBollCalculation,
+    BbiBollPoint,
+    BbiBollSummary,
+    BbiBollTag,
+    BbiBollTagType,
+    BbiDirection,
+    BbiStructure,
+    BollCalculation,
+    BollPoint,
+    BollSummary,
+    BollTag,
+    BollTagType,
     KdjCalculation,
     KdjPoint,
     KdjQuality,
@@ -1478,6 +1494,401 @@ class MarketRepository:
             for row in point_rows
         )
         return KdjCalculation(summary=summary, points=points)
+
+    def upsert_boll(self, calculation: BollCalculation) -> None:
+        summary = calculation.summary
+        point_rows = [
+            (
+                point.market.value,
+                point.code,
+                point.period,
+                point.bar_time,
+                point.middle,
+                point.upper,
+                point.lower,
+                point.bandwidth,
+                point.percent_b,
+                point.position.value,
+                point.volatility.value,
+                point.run_state.value,
+                point.is_intraday,
+                point.quality.value,
+            )
+            for point in calculation.points
+        ]
+        tag_rows = [
+            (
+                tag.market.value,
+                tag.code,
+                tag.period,
+                tag.tag_type.value,
+                tag.tag_time,
+                tag.is_intraday,
+                tag.recent_days,
+                summary.calculated_at,
+                tag.quality.value,
+            )
+            for tag in calculation.tags
+        ]
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                connection.execute(
+                    """
+                    INSERT OR REPLACE INTO indicator_boll_latest (
+                      market, code, period, calculated_at, market_time,
+                      middle, upper, lower, bandwidth, percent_b,
+                      position, volatility, run_state, status, is_intraday, quality
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        summary.market.value,
+                        summary.code,
+                        summary.period,
+                        summary.calculated_at,
+                        summary.market_time,
+                        summary.middle,
+                        summary.upper,
+                        summary.lower,
+                        summary.bandwidth,
+                        summary.percent_b,
+                        summary.position.value,
+                        summary.volatility.value,
+                        summary.run_state.value,
+                        summary.status,
+                        summary.is_intraday,
+                        summary.quality.value,
+                    ),
+                )
+                connection.execute(
+                    "DELETE FROM indicator_boll_series WHERE market = ? AND code = ? AND period = ?",
+                    (summary.market.value, summary.code, summary.period),
+                )
+                connection.execute(
+                    "DELETE FROM indicator_boll_tag WHERE market = ? AND code = ? AND period = ?",
+                    (summary.market.value, summary.code, summary.period),
+                )
+                if point_rows:
+                    connection.executemany(
+                        """
+                        INSERT INTO indicator_boll_series (
+                          market, code, period, bar_time, middle, upper, lower,
+                          bandwidth, percent_b, position, volatility, run_state,
+                          is_intraday, quality
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        point_rows,
+                    )
+                if tag_rows:
+                    connection.executemany(
+                        """
+                        INSERT INTO indicator_boll_tag (
+                          market, code, period, tag_type, tag_time, is_intraday,
+                          recent_days, calculated_at, quality
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        tag_rows,
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    def get_boll(
+        self, market: Market, code: str, period: str = "1d"
+    ) -> BollCalculation | None:
+        with self.database.lock:
+            connection = self.database.connection
+            summary_row = connection.execute(
+                """
+                SELECT market, code, period, CAST(calculated_at AS VARCHAR),
+                       CAST(market_time AS VARCHAR), middle, upper, lower,
+                       bandwidth, percent_b, position, volatility, run_state,
+                       status, is_intraday, quality
+                FROM indicator_boll_latest
+                WHERE market = ? AND code = ? AND period = ?
+                """,
+                (market.value, code, period),
+            ).fetchone()
+            if summary_row is None:
+                return None
+            point_rows = connection.execute(
+                """
+                SELECT market, code, period, CAST(bar_time AS VARCHAR), middle,
+                       upper, lower, bandwidth, percent_b, position, volatility,
+                       run_state, is_intraday, quality
+                FROM indicator_boll_series
+                WHERE market = ? AND code = ? AND period = ?
+                ORDER BY bar_time ASC
+                """,
+                (market.value, code, period),
+            ).fetchall()
+            tag_rows = connection.execute(
+                """
+                SELECT market, code, period, tag_type, CAST(tag_time AS VARCHAR),
+                       is_intraday, recent_days, quality
+                FROM indicator_boll_tag
+                WHERE market = ? AND code = ? AND period = ?
+                ORDER BY tag_time ASC, tag_type ASC
+                """,
+                (market.value, code, period),
+            ).fetchall()
+        summary = BollSummary(
+            market=Market(summary_row[0]),
+            code=summary_row[1],
+            period=summary_row[2],
+            calculated_at=datetime.fromisoformat(summary_row[3]),
+            market_time=(
+                None if summary_row[4] is None else datetime.fromisoformat(summary_row[4])
+            ),
+            middle=summary_row[5],
+            upper=summary_row[6],
+            lower=summary_row[7],
+            bandwidth=summary_row[8],
+            percent_b=summary_row[9],
+            position=BandPosition(summary_row[10]),
+            volatility=BandVolatility(summary_row[11]),
+            run_state=BandRunState(summary_row[12]),
+            status=summary_row[13],
+            is_intraday=summary_row[14],
+            quality=BandQuality(summary_row[15]),
+        )
+        points = tuple(
+            BollPoint(
+                market=Market(row[0]),
+                code=row[1],
+                period=row[2],
+                bar_time=datetime.fromisoformat(row[3]),
+                middle=row[4],
+                upper=row[5],
+                lower=row[6],
+                bandwidth=row[7],
+                percent_b=row[8],
+                position=BandPosition(row[9]),
+                volatility=BandVolatility(row[10]),
+                run_state=BandRunState(row[11]),
+                is_intraday=row[12],
+                quality=BandQuality(row[13]),
+            )
+            for row in point_rows
+        )
+        tags = tuple(
+            BollTag(
+                market=Market(row[0]),
+                code=row[1],
+                period=row[2],
+                tag_type=BollTagType(row[3]),
+                tag_time=datetime.fromisoformat(row[4]),
+                is_intraday=row[5],
+                recent_days=row[6],
+                quality=BandQuality(row[7]),
+            )
+            for row in tag_rows
+        )
+        return BollCalculation(summary=summary, points=points, tags=tags)
+
+    def upsert_bbiboll(self, calculation: BbiBollCalculation) -> None:
+        summary = calculation.summary
+        point_rows = [
+            (
+                point.market.value,
+                point.code,
+                point.period,
+                point.bar_time,
+                point.middle,
+                point.upper,
+                point.lower,
+                point.bandwidth,
+                point.percent_b,
+                point.position.value,
+                point.volatility.value,
+                point.run_state.value,
+                point.middle_direction.value,
+                point.structure.value,
+                point.is_intraday,
+                point.quality.value,
+            )
+            for point in calculation.points
+        ]
+        tag_rows = [
+            (
+                tag.market.value,
+                tag.code,
+                tag.period,
+                tag.tag_type.value,
+                tag.tag_time,
+                tag.is_intraday,
+                tag.recent_days,
+                summary.calculated_at,
+                tag.quality.value,
+            )
+            for tag in calculation.tags
+        ]
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                connection.execute(
+                    """
+                    INSERT OR REPLACE INTO indicator_bbiboll_latest (
+                      market, code, period, calculated_at, market_time,
+                      middle, upper, lower, bandwidth, percent_b,
+                      position, volatility, run_state, middle_direction,
+                      structure, status, is_intraday, quality
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        summary.market.value,
+                        summary.code,
+                        summary.period,
+                        summary.calculated_at,
+                        summary.market_time,
+                        summary.middle,
+                        summary.upper,
+                        summary.lower,
+                        summary.bandwidth,
+                        summary.percent_b,
+                        summary.position.value,
+                        summary.volatility.value,
+                        summary.run_state.value,
+                        summary.middle_direction.value,
+                        summary.structure.value,
+                        summary.status,
+                        summary.is_intraday,
+                        summary.quality.value,
+                    ),
+                )
+                connection.execute(
+                    "DELETE FROM indicator_bbiboll_series WHERE market = ? AND code = ? AND period = ?",
+                    (summary.market.value, summary.code, summary.period),
+                )
+                connection.execute(
+                    "DELETE FROM indicator_bbiboll_tag WHERE market = ? AND code = ? AND period = ?",
+                    (summary.market.value, summary.code, summary.period),
+                )
+                if point_rows:
+                    connection.executemany(
+                        """
+                        INSERT INTO indicator_bbiboll_series (
+                          market, code, period, bar_time, middle, upper, lower,
+                          bandwidth, percent_b, position, volatility, run_state,
+                          middle_direction, structure, is_intraday, quality
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        point_rows,
+                    )
+                if tag_rows:
+                    connection.executemany(
+                        """
+                        INSERT INTO indicator_bbiboll_tag (
+                          market, code, period, tag_type, tag_time, is_intraday,
+                          recent_days, calculated_at, quality
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        tag_rows,
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    def get_bbiboll(
+        self, market: Market, code: str, period: str = "1d"
+    ) -> BbiBollCalculation | None:
+        with self.database.lock:
+            connection = self.database.connection
+            summary_row = connection.execute(
+                """
+                SELECT market, code, period, CAST(calculated_at AS VARCHAR),
+                       CAST(market_time AS VARCHAR), middle, upper, lower,
+                       bandwidth, percent_b, position, volatility, run_state,
+                       middle_direction, structure, status, is_intraday, quality
+                FROM indicator_bbiboll_latest
+                WHERE market = ? AND code = ? AND period = ?
+                """,
+                (market.value, code, period),
+            ).fetchone()
+            if summary_row is None:
+                return None
+            point_rows = connection.execute(
+                """
+                SELECT market, code, period, CAST(bar_time AS VARCHAR), middle,
+                       upper, lower, bandwidth, percent_b, position, volatility,
+                       run_state, middle_direction, structure, is_intraday, quality
+                FROM indicator_bbiboll_series
+                WHERE market = ? AND code = ? AND period = ?
+                ORDER BY bar_time ASC
+                """,
+                (market.value, code, period),
+            ).fetchall()
+            tag_rows = connection.execute(
+                """
+                SELECT market, code, period, tag_type, CAST(tag_time AS VARCHAR),
+                       is_intraday, recent_days, quality
+                FROM indicator_bbiboll_tag
+                WHERE market = ? AND code = ? AND period = ?
+                ORDER BY tag_time ASC, tag_type ASC
+                """,
+                (market.value, code, period),
+            ).fetchall()
+        summary = BbiBollSummary(
+            market=Market(summary_row[0]),
+            code=summary_row[1],
+            period=summary_row[2],
+            calculated_at=datetime.fromisoformat(summary_row[3]),
+            market_time=(
+                None if summary_row[4] is None else datetime.fromisoformat(summary_row[4])
+            ),
+            middle=summary_row[5],
+            upper=summary_row[6],
+            lower=summary_row[7],
+            bandwidth=summary_row[8],
+            percent_b=summary_row[9],
+            position=BandPosition(summary_row[10]),
+            volatility=BandVolatility(summary_row[11]),
+            run_state=BandRunState(summary_row[12]),
+            middle_direction=BbiDirection(summary_row[13]),
+            structure=BbiStructure(summary_row[14]),
+            status=summary_row[15],
+            is_intraday=summary_row[16],
+            quality=BandQuality(summary_row[17]),
+        )
+        points = tuple(
+            BbiBollPoint(
+                market=Market(row[0]),
+                code=row[1],
+                period=row[2],
+                bar_time=datetime.fromisoformat(row[3]),
+                middle=row[4],
+                upper=row[5],
+                lower=row[6],
+                bandwidth=row[7],
+                percent_b=row[8],
+                position=BandPosition(row[9]),
+                volatility=BandVolatility(row[10]),
+                run_state=BandRunState(row[11]),
+                middle_direction=BbiDirection(row[12]),
+                structure=BbiStructure(row[13]),
+                is_intraday=row[14],
+                quality=BandQuality(row[15]),
+            )
+            for row in point_rows
+        )
+        tags = tuple(
+            BbiBollTag(
+                market=Market(row[0]),
+                code=row[1],
+                period=row[2],
+                tag_type=BbiBollTagType(row[3]),
+                tag_time=datetime.fromisoformat(row[4]),
+                is_intraday=row[5],
+                recent_days=row[6],
+                quality=BandQuality(row[7]),
+            )
+            for row in tag_rows
+        )
+        return BbiBollCalculation(summary=summary, points=points, tags=tags)
 
     def get_bars(
         self,

@@ -5,8 +5,16 @@ from dataclasses import replace
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from a_share_radar.domain.indicators import KdjCalculation, KdjQuality, MacdCalculation
+from a_share_radar.domain.indicators import (
+    BbiBollCalculation,
+    BollCalculation,
+    KdjCalculation,
+    KdjQuality,
+    MacdCalculation,
+)
 from a_share_radar.domain.models import Stock
+from a_share_radar.services.bbiboll import calculate_bbiboll_series
+from a_share_radar.services.boll import calculate_boll_series
 from a_share_radar.services.kdj import calculate_kdj_series
 from a_share_radar.services.macd import calculate_macd_series
 from a_share_radar.storage.repository import MarketRepository, StockQuoteRow
@@ -39,6 +47,10 @@ MACD_BAR_RANGE_BY_PERIOD = {
 SUPPORTED_INDICATOR_PERIODS = SUPPORTED_MACD_PERIODS
 INDICATOR_LOOKBACK_DAYS_BY_PERIOD = MACD_LOOKBACK_DAYS_BY_PERIOD
 INDICATOR_BAR_RANGE_BY_PERIOD = MACD_BAR_RANGE_BY_PERIOD
+BAND_LOOKBACK_DAYS_BY_PERIOD = {
+    **INDICATOR_LOOKBACK_DAYS_BY_PERIOD,
+    "1d": 400,
+}
 
 
 async def _run_repository_call[Result](
@@ -118,6 +130,68 @@ class IndicatorService:
             )
         if bar_fetch_failed and calculation is not None:
             return _with_kdj_quality(calculation, KdjQuality.ERROR)
+        return calculation
+
+    async def get_stock_boll(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str = "1d",
+    ) -> BollCalculation | None:
+        return await self._get_stock_band(
+            stock,
+            now,
+            market_open=market_open,
+            period=period,
+            repository_get=self.repository.get_boll,
+            refresh=self.refresh_stock_boll,
+            label="BOLL",
+        )
+
+    async def get_stock_bbiboll(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str = "1d",
+    ) -> BbiBollCalculation | None:
+        return await self._get_stock_band(
+            stock,
+            now,
+            market_open=market_open,
+            period=period,
+            repository_get=self.repository.get_bbiboll,
+            refresh=self.refresh_stock_bbiboll,
+            label="BBIBOLL",
+        )
+
+    async def _get_stock_band(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str,
+        repository_get,
+        refresh,
+        label: str,
+    ):
+        if period not in SUPPORTED_INDICATOR_PERIODS:
+            raise ValueError(f"不支持的 {label} 周期：{period}")
+        await self._ensure_period_bars(stock, now, period)
+        calculation = await _run_repository_call(
+            repository_get, stock.market, stock.code, period
+        )
+        if calculation is None or await self._indicator_is_stale(
+            calculation, stock, now, market_open=market_open
+        ):
+            await refresh(stock, now, market_open=market_open, period=period)
+            calculation = await _run_repository_call(
+                repository_get, stock.market, stock.code, period
+            )
         return calculation
 
     async def refresh_stock_macd(
@@ -200,6 +274,84 @@ class IndicatorService:
         )
         await _run_repository_call(self.repository.upsert_kdj, calculation)
 
+    async def refresh_stock_boll(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str = "1d",
+    ) -> None:
+        await self._refresh_stock_band(
+            stock,
+            now,
+            market_open=market_open,
+            period=period,
+            calculate=calculate_boll_series,
+            repository_upsert=self.repository.upsert_boll,
+            label="BOLL",
+        )
+
+    async def refresh_stock_bbiboll(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str = "1d",
+    ) -> None:
+        await self._refresh_stock_band(
+            stock,
+            now,
+            market_open=market_open,
+            period=period,
+            calculate=calculate_bbiboll_series,
+            repository_upsert=self.repository.upsert_bbiboll,
+            label="BBIBOLL",
+        )
+
+    async def _refresh_stock_band(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str,
+        calculate,
+        repository_upsert,
+        label: str,
+    ) -> None:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError(f"{label} 刷新时间必须包含时区")
+        if period not in SUPPORTED_INDICATOR_PERIODS:
+            raise ValueError(f"不支持的 {label} 周期：{period}")
+        lookback_days = BAND_LOOKBACK_DAYS_BY_PERIOD[period]
+        adjustment = "none" if period == "1m" else "qfq"
+        latest_quote = await self._latest_quote(stock)
+        bars = await _run_repository_call(
+            self.repository.get_bars,
+            stock.market,
+            stock.code,
+            period,
+            datetime.combine(
+                now.date() - timedelta(days=lookback_days),
+                time.min,
+                tzinfo=SHANGHAI,
+            ),
+            datetime.combine(now.date(), time(23, 59, 59), tzinfo=SHANGHAI),
+            adjustment,
+        )
+        trading_days = await _run_repository_call(self.repository.list_trading_days)
+        calculation = calculate(
+            bars,
+            latest_quote=latest_quote,
+            trading_days=sorted(trading_days),
+            now=now,
+            market_open=market_open,
+            period=period,
+        )
+        await _run_repository_call(repository_upsert, calculation)
+
     async def refresh_market_macd(self, now: datetime, *, market_open: bool) -> None:
         stocks = await _run_repository_call(self.repository.list_all_stocks)
         for stock in stocks:
@@ -216,6 +368,8 @@ class IndicatorService:
             for indicator_name, refresh in (
                 ("MACD", self.refresh_stock_macd),
                 ("KDJ", self.refresh_stock_kdj),
+                ("BOLL", self.refresh_stock_boll),
+                ("BBIBOLL", self.refresh_stock_bbiboll),
             ):
                 try:
                     await refresh(stock, now, market_open=market_open, period="1d")

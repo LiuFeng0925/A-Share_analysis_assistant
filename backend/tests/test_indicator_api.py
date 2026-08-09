@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from httpx import ASGITransport, AsyncClient
@@ -21,7 +21,9 @@ from a_share_radar.domain.indicators import (
     MacdSummary,
     ZeroAxisPosition,
 )
-from a_share_radar.domain.models import Market
+from a_share_radar.domain.models import Bar, Market
+from a_share_radar.services.bbiboll import calculate_bbiboll_series
+from a_share_radar.services.boll import calculate_boll_series
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -154,6 +156,37 @@ def seed_kdj(app, code: str = "600519", period: str = "1d") -> None:
     )
 
 
+def seed_band_indicators(app, code: str = "600519", period: str = "1d") -> None:
+    bars = [
+        Bar(
+            code=code,
+            market=Market.SH,
+            period=period,
+            adjustment="qfq",
+            bar_time=datetime.combine(
+                date(2025, 1, 1) + timedelta(days=index), time(15, 0), tzinfo=TZ
+            ),
+            open_price=float(index + 1),
+            high_price=float(index + 1),
+            low_price=float(index + 1),
+            close_price=float(index + 1),
+            volume=1_000_000,
+            amount=float(index + 1) * 1_000_000,
+            source="fixture",
+        )
+        for index in range(180)
+    ]
+    arguments = {
+        "latest_quote": None,
+        "trading_days": [item.bar_time.date() for item in bars],
+        "now": datetime(2026, 8, 8, 15, 5, tzinfo=TZ),
+        "market_open": False,
+        "period": period,
+    }
+    app.state.repository.upsert_boll(calculate_boll_series(bars, **arguments))
+    app.state.repository.upsert_bbiboll(calculate_bbiboll_series(bars, **arguments))
+
+
 async def test_stock_list_accepts_macd_filters_and_returns_signal_fields(app_with_fixture_data):
     seed_macd(app_with_fixture_data)
     seed_kdj(app_with_fixture_data)
@@ -236,6 +269,35 @@ async def test_stock_macd_indicator_endpoint_returns_summary_and_series(app_with
             "recent_days": 2,
         }
     ]
+
+
+async def test_stock_boll_and_bbiboll_endpoints_return_independent_series_and_tags(
+    app_with_fixture_data,
+):
+    seed_band_indicators(app_with_fixture_data, period="30m")
+
+    boll_response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/indicators/boll",
+        params={"period": "30m"},
+    )
+    bbiboll_response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/indicators/bbiboll",
+        params={"period": "30m"},
+    )
+
+    assert boll_response.status_code == 200
+    assert bbiboll_response.status_code == 200
+    boll_body = boll_response.json()
+    bbiboll_body = bbiboll_response.json()
+    assert boll_body["period"] == "30m"
+    assert boll_body["summary"]["position"] == "middle_to_upper"
+    assert boll_body["items"][-1]["middle"] == 170.5
+    assert bbiboll_body["period"] == "30m"
+    assert bbiboll_body["summary"]["middle_direction"] == "rising"
+    assert bbiboll_body["summary"]["structure"] == "bullish"
+    assert bbiboll_body["items"][-1]["middle"] != boll_body["items"][-1]["middle"]
 
 
 async def test_stock_macd_indicator_endpoint_refreshes_when_cache_is_missing(

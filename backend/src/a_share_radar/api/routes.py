@@ -8,6 +8,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from a_share_radar.api.schemas import (
     BarResponse,
     BarSeriesResponse,
+    BbiBollIndicatorResponse,
+    BollIndicatorResponse,
     DataStatusResponse,
     KdjIndicatorResponse,
     MacdIndicatorResponse,
@@ -219,6 +221,84 @@ async def stock_kdj_indicator(
         period=period,
         summary=calculation.summary,
         items=list(calculation.points),
+    )
+
+
+async def _stock_band_calculation(
+    request: Request,
+    market: Market,
+    code: str,
+    period: IndicatorPeriod,
+    indicator_name: Literal["boll", "bbiboll"],
+):
+    stock = await asyncio.to_thread(request.app.state.repository.get_stock, market, code)
+    if stock is None:
+        raise HTTPException(status_code=404, detail="未找到该股票")
+    indicator_service = getattr(request.app.state, "indicator_service", None)
+    at = request_now(request)
+    clock = getattr(request.app.state, "clock", None)
+    market_open = bool(clock is not None and clock.is_open(at))
+    get_method = getattr(indicator_service, f"get_stock_{indicator_name}", None)
+    if get_method is not None:
+        calculation = await get_method(stock, at, market_open=market_open, period=period)
+    else:
+        repository_get = getattr(request.app.state.repository, f"get_{indicator_name}")
+        calculation = await asyncio.to_thread(repository_get, market, code, period)
+        refresh_method = getattr(
+            indicator_service, f"refresh_stock_{indicator_name}", None
+        )
+        if calculation is None and refresh_method is not None:
+            await refresh_method(stock, at, market_open=market_open, period=period)
+            calculation = await asyncio.to_thread(repository_get, market, code, period)
+    if calculation is None:
+        label = "BOLL" if indicator_name == "boll" else "BBIBOLL"
+        raise HTTPException(status_code=404, detail=f"{label} 指标暂不可用")
+    return calculation
+
+
+@router.get(
+    "/stocks/{market}/{code}/indicators/boll",
+    response_model=BollIndicatorResponse,
+)
+async def stock_boll_indicator(
+    request: Request,
+    market: Market,
+    code: str,
+    period: IndicatorPeriod = "1d",
+):
+    calculation = await _stock_band_calculation(
+        request, market, code, period, "boll"
+    )
+    return BollIndicatorResponse(
+        market=market,
+        code=code,
+        period=period,
+        summary=calculation.summary,
+        items=list(calculation.points),
+        tags=list(calculation.tags),
+    )
+
+
+@router.get(
+    "/stocks/{market}/{code}/indicators/bbiboll",
+    response_model=BbiBollIndicatorResponse,
+)
+async def stock_bbiboll_indicator(
+    request: Request,
+    market: Market,
+    code: str,
+    period: IndicatorPeriod = "1d",
+):
+    calculation = await _stock_band_calculation(
+        request, market, code, period, "bbiboll"
+    )
+    return BbiBollIndicatorResponse(
+        market=market,
+        code=code,
+        period=period,
+        summary=calculation.summary,
+        items=list(calculation.points),
+        tags=list(calculation.tags),
     )
 
 

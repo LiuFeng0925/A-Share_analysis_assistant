@@ -192,6 +192,72 @@ class KdjIndicatorResponse(AttributeModel):
     items: list[KdjPointResponse]
 
 
+class BandPointResponse(AttributeModel):
+    bar_time: AwareDatetime
+    middle: float
+    upper: float
+    lower: float
+    bandwidth: float | None
+    percent_b: float
+    position: str
+    volatility: str
+    run_state: str
+    is_intraday: bool
+    quality: str
+
+
+class BandTagResponse(AttributeModel):
+    tag_type: str
+    tag_time: AwareDatetime
+    is_intraday: bool
+    recent_days: int | None
+    quality: str
+
+
+class BollSummaryResponse(AttributeModel):
+    calculated_at: AwareDatetime
+    market_time: AwareDatetime | None
+    middle: float | None
+    upper: float | None
+    lower: float | None
+    bandwidth: float | None
+    percent_b: float | None
+    position: str
+    volatility: str
+    run_state: str
+    status: str
+    is_intraday: bool
+    quality: str
+
+
+class BollIndicatorResponse(AttributeModel):
+    market: Market
+    code: str
+    period: str
+    summary: BollSummaryResponse
+    items: list[BandPointResponse]
+    tags: list[BandTagResponse]
+
+
+class BbiBollPointResponse(BandPointResponse):
+    middle_direction: str
+    structure: str
+
+
+class BbiBollSummaryResponse(BollSummaryResponse):
+    middle_direction: str
+    structure: str
+
+
+class BbiBollIndicatorResponse(AttributeModel):
+    market: Market
+    code: str
+    period: str
+    summary: BbiBollSummaryResponse
+    items: list[BbiBollPointResponse]
+    tags: list[BandTagResponse]
+
+
 class DataStatusResponse(AttributeModel):
     stock_count: int
     latest_quote_count: int
