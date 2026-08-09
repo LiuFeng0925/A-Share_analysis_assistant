@@ -2,6 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { isAbortError, marketApi } from "../api/client";
 import type {
+  BandPositionFilter,
+  BandRecentWindow,
+  BbiBollPatternFilter,
+  BbiStructureFilter,
+  BollFilterTag,
   KdjRecentWindow,
   KdjSignalFilter,
   KdjSignalZoneFilter,
@@ -47,6 +52,28 @@ const DIVERGENCE_TIME_OPTIONS: Array<{ value: MacdDivergenceRecentWindow | ""; l
   { value: "5d", label: "近 5 日" },
   { value: "10d", label: "近 10 日" },
   { value: "20d", label: "近 20 日" },
+];
+const BOLL_TAG_OPTIONS: Array<{ value: BollFilterTag; label: string }> = [
+  { value: "low_squeeze", label: "低波动收口" },
+  { value: "extreme_squeeze", label: "极端收口" },
+  { value: "upward_expansion", label: "向上扩张" },
+  { value: "downward_expansion", label: "向下扩张" },
+  { value: "upper_breakout", label: "上轨突破" },
+  { value: "lower_breakdown", label: "下轨跌破" },
+  { value: "upper_reentry", label: "上轨外回落" },
+  { value: "lower_reclaim", label: "下轨外收回" },
+  { value: "walk_upper", label: "沿上轨运行" },
+  { value: "walk_lower", label: "沿下轨运行" },
+];
+const BBIBOLL_PATTERN_OPTIONS: Array<{ value: BbiBollPatternFilter; label: string }> = [
+  { value: "squeeze_bullish_above", label: "收口中轨上阳线" },
+  { value: "squeeze_bearish_below", label: "收口中轨下阴线" },
+  { value: "uptrend_upper_breakout", label: "上升趋势突破上轨" },
+  { value: "downtrend_lower_breakdown", label: "下降趋势跌破下轨" },
+  { value: "uptrend_upper_reentry", label: "上升趋势回到轨内" },
+  { value: "downtrend_lower_reclaim", label: "下降趋势收回轨内" },
+  { value: "continue_above_upper", label: "连续站上上轨" },
+  { value: "continue_below_lower", label: "连续处于下轨外" },
 ];
 
 function parseMacdSignalSelection(value: MacdSignalSelection): {
@@ -95,6 +122,30 @@ function isMacdDivergence(value: string): value is MacdDivergenceFilter {
   return DIVERGENCE_OPTIONS.some((option) => option.value === value);
 }
 
+function isBandRecentWindow(value: string | null): value is BandRecentWindow {
+  return value === "today" || value === "3d" || value === "5d";
+}
+
+function isBandPosition(value: string | null): value is BandPositionFilter {
+  return value === "above_upper" || value === "middle_to_upper"
+    || value === "lower_to_middle" || value === "below_lower";
+}
+
+function isBbiStructure(value: string | null): value is BbiStructureFilter {
+  return value === "bullish" || value === "bearish" || value === "rising_below"
+    || value === "falling_above" || value === "unclear";
+}
+
+function bollTagsFromParams(params: URLSearchParams) {
+  const selected = new Set(params.getAll("boll_tags"));
+  return BOLL_TAG_OPTIONS.map((option) => option.value).filter((value) => selected.has(value));
+}
+
+function bbiBollPatternsFromParams(params: URLSearchParams) {
+  const selected = new Set(params.getAll("bbiboll_patterns"));
+  return BBIBOLL_PATTERN_OPTIONS.map((option) => option.value).filter((value) => selected.has(value));
+}
+
 function numberFromParams(params: URLSearchParams, key: string, fallback: number) {
   const parsed = Number(params.get(key));
   if (!Number.isInteger(parsed) || parsed < 1) return fallback;
@@ -125,6 +176,12 @@ function stockListParamsFromState({
   macdZeroAxis,
   macdDivergences,
   macdDivergenceRecentWindow,
+  bollTags,
+  bollPosition,
+  bollRecentWindow,
+  bbibollPatterns,
+  bbibollStructure,
+  bbibollRecentWindow,
 }: {
   query: string;
   market: Market | "";
@@ -135,6 +192,12 @@ function stockListParamsFromState({
   macdZeroAxis: MacdZeroAxisFilter | "";
   macdDivergences: MacdDivergenceFilter[];
   macdDivergenceRecentWindow: MacdDivergenceRecentWindow | "";
+  bollTags: BollFilterTag[];
+  bollPosition: BandPositionFilter | "";
+  bollRecentWindow: BandRecentWindow | "";
+  bbibollPatterns: BbiBollPatternFilter[];
+  bbibollStructure: BbiStructureFilter | "";
+  bbibollRecentWindow: BandRecentWindow | "";
 }) {
   const params = new URLSearchParams();
   if (query) params.set("query", query);
@@ -150,6 +213,12 @@ function stockListParamsFromState({
   if (macdDivergenceRecentWindow) {
     params.set("macd_divergence_recent_window", macdDivergenceRecentWindow);
   }
+  bollTags.forEach((value) => params.append("boll_tags", value));
+  if (bollPosition) params.set("boll_position", bollPosition);
+  if (bollRecentWindow) params.set("boll_recent_window", bollRecentWindow);
+  bbibollPatterns.forEach((value) => params.append("bbiboll_patterns", value));
+  if (bbibollStructure) params.set("bbiboll_structure", bbibollStructure);
+  if (bbibollRecentWindow) params.set("bbiboll_recent_window", bbibollRecentWindow);
   return params;
 }
 
@@ -181,6 +250,10 @@ export function StockListPage() {
   const initialSortOrder = searchParams.get("sort_order");
   const initialMacdZeroAxis = searchParams.get("macd_zero_axis");
   const initialMacdDivergenceRecentWindow = searchParams.get("macd_divergence_recent_window");
+  const initialBollPosition = searchParams.get("boll_position");
+  const initialBollRecentWindow = searchParams.get("boll_recent_window");
+  const initialBbiBollStructure = searchParams.get("bbiboll_structure");
+  const initialBbiBollRecentWindow = searchParams.get("bbiboll_recent_window");
   const [searchInput, setSearchInput] = useState(initialQuery);
   const [query, setQuery] = useState(initialQuery);
   const [market, setMarket] = useState<Market | "">(isMarket(initialMarket) ? initialMarket : "");
@@ -205,6 +278,23 @@ export function StockListPage() {
   const [kdjSignal, setKdjSignal] = useState<KdjSignalFilter | "">("");
   const [kdjSignalZone, setKdjSignalZone] = useState<KdjSignalZoneFilter | "">("");
   const [kdjRecentWindow, setKdjRecentWindow] = useState<KdjRecentWindow | "">("");
+  const [indicatorPanelOpen, setIndicatorPanelOpen] = useState(false);
+  const [bollTags, setBollTags] = useState<BollFilterTag[]>(() => bollTagsFromParams(searchParams));
+  const [bollPosition, setBollPosition] = useState<BandPositionFilter | "">(
+    isBandPosition(initialBollPosition) ? initialBollPosition : "",
+  );
+  const [bollRecentWindow, setBollRecentWindow] = useState<BandRecentWindow | "">(
+    isBandRecentWindow(initialBollRecentWindow) ? initialBollRecentWindow : "",
+  );
+  const [bbibollPatterns, setBbiBollPatterns] = useState<BbiBollPatternFilter[]>(
+    () => bbiBollPatternsFromParams(searchParams),
+  );
+  const [bbibollStructure, setBbiBollStructure] = useState<BbiStructureFilter | "">(
+    isBbiStructure(initialBbiBollStructure) ? initialBbiBollStructure : "",
+  );
+  const [bbibollRecentWindow, setBbiBollRecentWindow] = useState<BandRecentWindow | "">(
+    isBandRecentWindow(initialBbiBollRecentWindow) ? initialBbiBollRecentWindow : "",
+  );
   const [summary, setSummary] = useState<MarketSummaryData | null>(null);
   const [stockPage, setStockPage] = useState<StockPage | null>(null);
   const [loading, setLoading] = useState(false);
@@ -212,6 +302,7 @@ export function StockListPage() {
   const requestSequence = useRef(0);
   const mounted = useRef(true);
   const restoredScrollKey = useRef<string | null>(null);
+  const indicatorFilterRef = useRef<HTMLDivElement | null>(null);
   const selectedMacdSignal = parseMacdSignalSelection(macdSignalSelection);
 
   useEffect(() => {
@@ -231,6 +322,27 @@ export function StockListPage() {
   }, []);
 
   useEffect(() => {
+    if (!indicatorPanelOpen) return;
+    const closeFromOutside = (event: MouseEvent) => {
+      if (!indicatorFilterRef.current?.contains(event.target as Node)) {
+        setIndicatorPanelOpen(false);
+        setDivergenceMenuOpen(false);
+      }
+    };
+    const closeFromKeyboard = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (divergenceMenuOpen) setDivergenceMenuOpen(false);
+      else setIndicatorPanelOpen(false);
+    };
+    document.addEventListener("mousedown", closeFromOutside);
+    document.addEventListener("keydown", closeFromKeyboard);
+    return () => {
+      document.removeEventListener("mousedown", closeFromOutside);
+      document.removeEventListener("keydown", closeFromKeyboard);
+    };
+  }, [divergenceMenuOpen, indicatorPanelOpen]);
+
+  useEffect(() => {
     const nextParams = stockListParamsFromState({
       query,
       market,
@@ -241,6 +353,12 @@ export function StockListPage() {
       macdZeroAxis,
       macdDivergences,
       macdDivergenceRecentWindow,
+      bollTags,
+      bollPosition,
+      bollRecentWindow,
+      bbibollPatterns,
+      bbibollStructure,
+      bbibollRecentWindow,
     });
     if (nextParams.toString() !== searchParams.toString()) {
       setSearchParams(nextParams, { replace: true });
@@ -250,6 +368,12 @@ export function StockListPage() {
     macdDivergenceRecentWindow,
     macdSignalSelection,
     macdZeroAxis,
+    bbibollPatterns,
+    bbibollRecentWindow,
+    bbibollStructure,
+    bollPosition,
+    bollRecentWindow,
+    bollTags,
     market,
     page,
     query,
@@ -288,6 +412,12 @@ export function StockListPage() {
           kdjRecentWindow: kdjRecentWindow || undefined,
           macdDivergences: macdDivergences.length > 0 ? macdDivergences : undefined,
           macdDivergenceRecentWindow: macdDivergenceRecentWindow || undefined,
+          bollTags: bollTags.length > 0 ? bollTags : undefined,
+          bollPosition: bollPosition || undefined,
+          bollRecentWindow: bollRecentWindow || undefined,
+          bbibollPatterns: bbibollPatterns.length > 0 ? bbibollPatterns : undefined,
+          bbibollStructure: bbibollStructure || undefined,
+          bbibollRecentWindow: bbibollRecentWindow || undefined,
         }, { signal }),
       ]);
       if (!mounted.current || sequence !== requestSequence.current) return;
@@ -301,6 +431,12 @@ export function StockListPage() {
       if (mounted.current && sequence === requestSequence.current) setLoading(false);
     }
   }, [
+    bbibollPatterns,
+    bbibollRecentWindow,
+    bbibollStructure,
+    bollPosition,
+    bollRecentWindow,
+    bollTags,
     kdjRecentWindow,
     kdjSignal,
     kdjSignalZone,
@@ -353,7 +489,26 @@ export function StockListPage() {
     || macdDivergenceRecentWindow !== ""
     || kdjSignal !== ""
     || kdjSignalZone !== ""
-    || kdjRecentWindow !== "";
+    || kdjRecentWindow !== ""
+    || bollTags.length > 0
+    || bollPosition !== ""
+    || bollRecentWindow !== ""
+    || bbibollPatterns.length > 0
+    || bbibollStructure !== ""
+    || bbibollRecentWindow !== "";
+  const selectedIndicatorCount = Number(macdSignalSelection !== "")
+    + Number(macdZeroAxis !== "")
+    + macdDivergences.length
+    + Number(macdDivergenceRecentWindow !== "")
+    + Number(kdjSignal !== "")
+    + Number(kdjSignalZone !== "")
+    + Number(kdjRecentWindow !== "")
+    + bollTags.length
+    + Number(bollPosition !== "")
+    + Number(bollRecentWindow !== "")
+    + bbibollPatterns.length
+    + Number(bbibollStructure !== "")
+    + Number(bbibollRecentWindow !== "");
   const divergenceButtonText = macdDivergences.length > 0
     ? `MACD 背离：已选 ${macdDivergences.length} 项`
     : "MACD 背离：不限";
@@ -420,147 +575,179 @@ export function StockListPage() {
           {loading && hasData && <span className="refreshing" role="status">正在刷新…</span>}
         </div>
 
-        <div className="indicator-filter-bar" aria-label="MACD 指标筛选">
-          <label className="indicator-filter">
-            <span className="sr-only">日 K MACD 信号</span>
-            <select
-              aria-label="日 K MACD 信号"
-              value={macdSignalSelection}
-              onChange={(event) => {
-                setMacdSignalSelection(event.target.value as MacdSignalSelection);
-                setPage(1);
-              }}
-            >
-              {MACD_SIGNAL_OPTIONS.map((option) => (
-                <option key={option.value || "all"} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className="indicator-filter">
-            <span>零轴位置</span>
-            <select
-              aria-label="零轴位置"
-              value={macdZeroAxis}
-              onChange={(event) => {
-                setMacdZeroAxis(event.target.value as MacdZeroAxisFilter | "");
-                setPage(1);
-              }}
-            >
-              <option value="">零轴不限</option>
-              <option value="above">零轴线上</option>
-              <option value="below">零轴线下</option>
-            </select>
-          </label>
-          <div className="divergence-select">
-            <button
-              type="button"
-              className="divergence-select-trigger"
-              aria-expanded={divergenceMenuOpen}
-              onClick={() => setDivergenceMenuOpen((open) => !open)}
-            >
-              {divergenceButtonText}
-            </button>
-            {divergenceMenuOpen && (
-              <div className="divergence-menu" role="group" aria-label="MACD 背离选项">
-                {DIVERGENCE_OPTIONS.map((option) => (
-                  <label
-                    key={option.value}
-                    className={`divergence-option is-${option.direction}${option.confirmed ? " is-confirmed" : ""}`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={macdDivergences.includes(option.value)}
-                      onChange={() => toggleDivergence(option.value)}
-                    />
-                    <span>{option.label}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
-          <label className="indicator-filter">
-            <span>背离时间</span>
-            <select
-              aria-label="背离时间"
-              value={macdDivergenceRecentWindow}
-              onChange={(event) => {
-                setMacdDivergenceRecentWindow(event.target.value as MacdDivergenceRecentWindow | "");
-                setPage(1);
-              }}
-            >
-              {DIVERGENCE_TIME_OPTIONS.map((option) => (
-                <option key={option.value || "all"} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <div className="indicator-filter-bar is-kdj" aria-label="KDJ 指标筛选">
-          <label className="indicator-filter">
-            <span className="sr-only">日 K KDJ 信号</span>
-            <select
-              aria-label="日 K KDJ 信号"
-              value={kdjSignal}
-              onChange={(event) => {
-                setKdjSignal(event.target.value as KdjSignalFilter | "");
-                setPage(1);
-              }}
-            >
-              <option value="">全部信号</option>
-              <option value="golden_cross">金叉</option>
-              <option value="death_cross">死叉</option>
-            </select>
-          </label>
-          <label className="indicator-filter">
-            <span>交叉区域</span>
-            <select
-              aria-label="KDJ 交叉区域"
-              value={kdjSignalZone}
-              onChange={(event) => {
-                setKdjSignalZone(event.target.value as KdjSignalZoneFilter | "");
-                setPage(1);
-              }}
-            >
-              <option value="">区域不限</option>
-              <option value="low">低位</option>
-              <option value="middle">中位</option>
-              <option value="high">高位</option>
-            </select>
-          </label>
-          <label className="indicator-filter">
-            <span>出现时间</span>
-            <select
-              aria-label="KDJ 出现时间"
-              value={kdjRecentWindow}
-              onChange={(event) => {
-                setKdjRecentWindow(event.target.value as KdjRecentWindow | "");
-                setPage(1);
-              }}
-            >
-              <option value="">时间不限</option>
-              <option value="today">今日</option>
-              <option value="3d">近 3 日</option>
-              <option value="5d">近 5 日</option>
-            </select>
-          </label>
+        <div className="indicator-filter-shell" ref={indicatorFilterRef}>
           <button
             type="button"
-            className="indicator-filter-clear"
-            disabled={!hasIndicatorFilters || loading}
+            className={`indicator-filter-trigger${hasIndicatorFilters ? " is-active" : ""}`}
+            aria-expanded={indicatorPanelOpen}
+            aria-controls="indicator-filter-panel"
             onClick={() => {
-              setMacdSignalSelection("");
-              setMacdZeroAxis("");
-              setKdjSignal("");
-              setKdjSignalZone("");
-              setKdjRecentWindow("");
-              setMacdDivergences([]);
-              setMacdDivergenceRecentWindow("");
-              setDivergenceMenuOpen(false);
-              setPage(1);
+              setIndicatorPanelOpen((open) => !open);
+              if (indicatorPanelOpen) setDivergenceMenuOpen(false);
             }}
           >
-            清空指标
+            <span>指标筛选</span>
+            {selectedIndicatorCount > 0 && <strong>{selectedIndicatorCount}</strong>}
+            <span aria-hidden="true">{indicatorPanelOpen ? "收起" : "展开"}</span>
           </button>
+
+          {indicatorPanelOpen && (
+            <div id="indicator-filter-panel" className="indicator-filter-panel">
+              <div className="indicator-filter-panel-head">
+                <div>
+                  <strong>日 K 指标筛选</strong>
+                  <span>选择后立即刷新列表</span>
+                </div>
+                <button
+                  type="button"
+                  className="indicator-filter-clear"
+                  disabled={!hasIndicatorFilters || loading}
+                  onClick={() => {
+                    setMacdSignalSelection("");
+                    setMacdZeroAxis("");
+                    setKdjSignal("");
+                    setKdjSignalZone("");
+                    setKdjRecentWindow("");
+                    setMacdDivergences([]);
+                    setMacdDivergenceRecentWindow("");
+                    setBollTags([]);
+                    setBollPosition("");
+                    setBollRecentWindow("");
+                    setBbiBollPatterns([]);
+                    setBbiBollStructure("");
+                    setBbiBollRecentWindow("");
+                    setDivergenceMenuOpen(false);
+                    setPage(1);
+                  }}
+                >
+                  清空指标
+                </button>
+              </div>
+
+              <div className="indicator-filter-group is-macd" role="group" aria-label="MACD 筛选">
+                <div className="indicator-filter-group-title"><strong>MACD</strong><span>趋势与背离</span></div>
+                <div className="indicator-filter-controls">
+                  <label className="indicator-filter">
+                    <span className="sr-only">日 K MACD 信号</span>
+                    <select aria-label="日 K MACD 信号" value={macdSignalSelection} onChange={(event) => {
+                      setMacdSignalSelection(event.target.value as MacdSignalSelection);
+                      setPage(1);
+                    }}>
+                      {MACD_SIGNAL_OPTIONS.map((option) => (
+                        <option key={option.value || "all"} value={option.value}>{option.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="indicator-filter"><span>零轴位置</span>
+                    <select aria-label="零轴位置" value={macdZeroAxis} onChange={(event) => {
+                      setMacdZeroAxis(event.target.value as MacdZeroAxisFilter | "");
+                      setPage(1);
+                    }}>
+                      <option value="">零轴不限</option><option value="above">零轴线上</option><option value="below">零轴线下</option>
+                    </select>
+                  </label>
+                  <div className="divergence-select">
+                    <button type="button" className="divergence-select-trigger" aria-expanded={divergenceMenuOpen} onClick={() => setDivergenceMenuOpen((open) => !open)}>
+                      {divergenceButtonText}
+                    </button>
+                    {divergenceMenuOpen && (
+                      <div className="divergence-menu" role="group" aria-label="MACD 背离选项">
+                        {DIVERGENCE_OPTIONS.map((option) => (
+                          <label key={option.value} className={`divergence-option is-${option.direction}${option.confirmed ? " is-confirmed" : ""}`}>
+                            <input type="checkbox" checked={macdDivergences.includes(option.value)} onChange={() => toggleDivergence(option.value)} />
+                            <span>{option.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <label className="indicator-filter"><span>背离时间</span>
+                    <select aria-label="背离时间" value={macdDivergenceRecentWindow} onChange={(event) => {
+                      setMacdDivergenceRecentWindow(event.target.value as MacdDivergenceRecentWindow | "");
+                      setPage(1);
+                    }}>
+                      {DIVERGENCE_TIME_OPTIONS.map((option) => <option key={option.value || "all"} value={option.value}>{option.label}</option>)}
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div className="indicator-filter-group is-kdj" role="group" aria-label="KDJ 筛选">
+                <div className="indicator-filter-group-title"><strong>KDJ</strong><span>交叉与区域</span></div>
+                <div className="indicator-filter-controls">
+                  <label className="indicator-filter"><span className="sr-only">日 K KDJ 信号</span>
+                    <select aria-label="日 K KDJ 信号" value={kdjSignal} onChange={(event) => { setKdjSignal(event.target.value as KdjSignalFilter | ""); setPage(1); }}>
+                      <option value="">全部信号</option><option value="golden_cross">金叉</option><option value="death_cross">死叉</option>
+                    </select>
+                  </label>
+                  <label className="indicator-filter"><span>交叉区域</span>
+                    <select aria-label="KDJ 交叉区域" value={kdjSignalZone} onChange={(event) => { setKdjSignalZone(event.target.value as KdjSignalZoneFilter | ""); setPage(1); }}>
+                      <option value="">区域不限</option><option value="low">低位</option><option value="middle">中位</option><option value="high">高位</option>
+                    </select>
+                  </label>
+                  <label className="indicator-filter"><span>出现时间</span>
+                    <select aria-label="KDJ 出现时间" value={kdjRecentWindow} onChange={(event) => { setKdjRecentWindow(event.target.value as KdjRecentWindow | ""); setPage(1); }}>
+                      <option value="">时间不限</option><option value="today">今日</option><option value="3d">近 3 日</option><option value="5d">近 5 日</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div className="indicator-filter-group is-boll" role="group" aria-label="BOLL 筛选">
+                <div className="indicator-filter-group-title"><strong>BOLL</strong><span>波动与轨道</span></div>
+                <div className="indicator-filter-tags">
+                  {BOLL_TAG_OPTIONS.map((option) => (
+                    <label key={option.value}>
+                      <input aria-label={`BOLL ${option.label}`} type="checkbox" checked={bollTags.includes(option.value)} onChange={() => {
+                        setBollTags((current) => BOLL_TAG_OPTIONS.map((item) => item.value).filter((value) => value === option.value ? !current.includes(value) : current.includes(value)));
+                        setPage(1);
+                      }} />
+                      <span>{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="indicator-filter-controls">
+                  <label className="indicator-filter"><span>当前价格位置</span>
+                    <select aria-label="BOLL 当前价格位置" value={bollPosition} onChange={(event) => { setBollPosition(event.target.value as BandPositionFilter | ""); setPage(1); }}>
+                      <option value="">位置不限</option><option value="above_upper">收盘价在上轨外</option><option value="middle_to_upper">收盘价在中上轨间</option><option value="lower_to_middle">收盘价在中下轨间</option><option value="below_lower">收盘价在下轨外</option>
+                    </select>
+                  </label>
+                  <label className="indicator-filter"><span>出现时间</span>
+                    <select aria-label="BOLL 出现时间" value={bollRecentWindow} onChange={(event) => { setBollRecentWindow(event.target.value as BandRecentWindow | ""); setPage(1); }}>
+                      <option value="">时间不限</option><option value="today">今日</option><option value="3d">近 3 日</option><option value="5d">近 5 日</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div className="indicator-filter-group is-bbiboll" role="group" aria-label="BBIBOLL 筛选">
+                <div className="indicator-filter-group-title"><strong>BBIBOLL</strong><span>多空结构与形态</span></div>
+                <div className="indicator-filter-tags">
+                  {BBIBOLL_PATTERN_OPTIONS.map((option) => (
+                    <label key={option.value}>
+                      <input aria-label={`BBIBOLL ${option.label}`} type="checkbox" checked={bbibollPatterns.includes(option.value)} onChange={() => {
+                        setBbiBollPatterns((current) => BBIBOLL_PATTERN_OPTIONS.map((item) => item.value).filter((value) => value === option.value ? !current.includes(value) : current.includes(value)));
+                        setPage(1);
+                      }} />
+                      <span>{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="indicator-filter-controls">
+                  <label className="indicator-filter"><span>多空结构</span>
+                    <select aria-label="BBIBOLL 多空结构" value={bbibollStructure} onChange={(event) => { setBbiBollStructure(event.target.value as BbiStructureFilter | ""); setPage(1); }}>
+                      <option value="">结构不限</option><option value="bullish">中轨向上且收盘价在中轨上</option><option value="bearish">中轨向下且收盘价在中轨下</option><option value="rising_below">中轨向上但收盘价在中轨下</option><option value="falling_above">中轨向下但收盘价在中轨上</option><option value="unclear">方向不明确</option>
+                    </select>
+                  </label>
+                  <label className="indicator-filter"><span>出现时间</span>
+                    <select aria-label="BBIBOLL 出现时间" value={bbibollRecentWindow} onChange={(event) => { setBbiBollRecentWindow(event.target.value as BandRecentWindow | ""); setPage(1); }}>
+                      <option value="">时间不限</option><option value="today">今日</option><option value="3d">近 3 日</option><option value="5d">近 5 日</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {error && (

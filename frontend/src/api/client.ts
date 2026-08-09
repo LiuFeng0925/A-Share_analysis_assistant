@@ -2,6 +2,8 @@ import type {
   BarQuery,
   BarPeriod,
   BarSeries,
+  BbiBollIndicator,
+  BollIndicator,
   KdjIndicator,
   MacdIndicator,
   Market,
@@ -81,6 +83,14 @@ export const marketApi = {
     if (params.macdDivergenceRecentWindow) {
       query.set("macd_divergence_recent_window", params.macdDivergenceRecentWindow);
     }
+    params.bollTags?.forEach((value) => query.append("boll_tags", value));
+    if (params.bollPosition) query.set("boll_position", params.bollPosition);
+    if (params.bollRecentWindow) query.set("boll_recent_window", params.bollRecentWindow);
+    params.bbibollPatterns?.forEach((value) => query.append("bbiboll_patterns", value));
+    if (params.bbibollStructure) query.set("bbiboll_structure", params.bbibollStructure);
+    if (params.bbibollRecentWindow) {
+      query.set("bbiboll_recent_window", params.bbibollRecentWindow);
+    }
     return request<StockPage>(`/api/market/stocks?${query}`, options);
   },
   getStock: (market: Market, code: string, options?: RequestOptions) =>
@@ -114,6 +124,26 @@ export const marketApi = {
   ) =>
     request<KdjIndicator>(
       `/api/stocks/${market}/${encodeURIComponent(code)}/indicators/kdj?period=${period}`,
+      options,
+    ),
+  getBollIndicator: (
+    market: Market,
+    code: string,
+    period: BarPeriod = "1d",
+    options?: RequestOptions,
+  ) =>
+    request<BollIndicator>(
+      `/api/stocks/${market}/${encodeURIComponent(code)}/indicators/boll?period=${period}`,
+      options,
+    ),
+  getBbiBollIndicator: (
+    market: Market,
+    code: string,
+    period: BarPeriod = "1d",
+    options?: RequestOptions,
+  ) =>
+    request<BbiBollIndicator>(
+      `/api/stocks/${market}/${encodeURIComponent(code)}/indicators/bbiboll?period=${period}`,
       options,
     ),
 };

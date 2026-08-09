@@ -20,6 +20,10 @@ function LocationProbe() {
   return <output aria-label="当前列表地址">{`${location.pathname}${location.search}`}</output>;
 }
 
+function openIndicatorFilters() {
+  fireEvent.click(screen.getByRole("button", { name: /指标筛选/ }));
+}
+
 test("一只股票只占一行并在防抖后按名称搜索", async () => {
   render(
     <MemoryRouter>
@@ -112,7 +116,7 @@ test("支持市场筛选、排序和分页", async () => {
   );
 });
 
-test("MACD 筛选收敛为单行控件并移除说明文案", async () => {
+test("四类指标筛选收进一个可展开面板，已有 MACD 控件保持不变", async () => {
   render(
     <MemoryRouter>
       <StockListPage />
@@ -120,7 +124,15 @@ test("MACD 筛选收敛为单行控件并移除说明文案", async () => {
   );
 
   await screen.findByRole("row", { name: /贵州茅台/ });
-  expect(screen.queryByText("指标筛选")).not.toBeInTheDocument();
+  const trigger = screen.getByRole("button", { name: /指标筛选/ });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByLabelText("日 K MACD 信号")).not.toBeInTheDocument();
+  openIndicatorFilters();
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("group", { name: "MACD 筛选" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "KDJ 筛选" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "BOLL 筛选" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "BBIBOLL 筛选" })).toBeInTheDocument();
   expect(screen.queryByText("日 K MACD 雷达")).not.toBeInTheDocument();
   expect(screen.getByText("日 K MACD 信号")).toHaveClass("sr-only");
   expect(screen.queryByText("近 5 个交易日内，按日 K 的最后一次 MACD 交叉信号筛选。")).not.toBeInTheDocument();
@@ -157,6 +169,7 @@ test("支持日 K KDJ 信号、交叉区域和最近出现时间组合筛选", a
   );
 
   await screen.findByRole("row", { name: /贵州茅台/ });
+  openIndicatorFilters();
   expect(screen.queryByText("日 K KDJ 雷达")).not.toBeInTheDocument();
   expect(screen.queryByText("按日 K 的 K、D 实际交叉筛选，可组合低位、中位或高位区域。")).not.toBeInTheDocument();
   expect(screen.getByText("日 K KDJ 信号")).toHaveClass("sr-only");
@@ -200,6 +213,7 @@ test("支持组合 MACD 背离筛选", async () => {
   );
 
   await screen.findByRole("row", { name: /贵州茅台/ });
+  openIndicatorFilters();
   fireEvent.click(screen.getByRole("button", { name: "MACD 背离：不限" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "底背离形成中" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "顶背离已确认" }));
@@ -221,6 +235,7 @@ test("MACD 背离支持最近出现时间窗口筛选", async () => {
   );
 
   await screen.findByRole("row", { name: /贵州茅台/ });
+  openIndicatorFilters();
   expect(screen.getByLabelText("背离时间")).toBeInTheDocument();
   expect(screen.getByRole("option", { name: "近 20 日" })).toBeInTheDocument();
 
@@ -245,6 +260,7 @@ test("清空指标会清空 MACD 背离筛选", async () => {
   );
 
   await screen.findByRole("row", { name: /贵州茅台/ });
+  openIndicatorFilters();
   fireEvent.click(screen.getByRole("button", { name: "MACD 背离：不限" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "底背离已确认" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "清空指标" })).toBeEnabled());
@@ -271,6 +287,7 @@ test("从地址参数恢复筛选状态并请求对应列表", async () => {
   );
 
   expect(await screen.findByRole("row", { name: /贵州茅台/ })).toBeInTheDocument();
+  openIndicatorFilters();
   expect(screen.getByPlaceholderText("搜索股票代码或名称")).toHaveValue("茅台");
   expect(screen.getByLabelText("市场筛选")).toHaveValue("SH");
   expect(screen.getByLabelText("日 K MACD 信号")).toHaveValue("golden_cross:3d");
@@ -309,6 +326,7 @@ test("返回列表页时恢复对应筛选地址的浏览位置", async () => {
   );
 
   expect(await screen.findByRole("row", { name: /贵州茅台/ })).toBeInTheDocument();
+  openIndicatorFilters();
   expect(screen.getByLabelText("市场筛选")).toHaveValue("SZ");
   expect(screen.getByLabelText("日 K MACD 信号")).toHaveValue("death_cross:5d");
   expect(scrollTo).toHaveBeenCalledWith({ top: 432, left: 0, behavior: "auto" });
@@ -326,6 +344,7 @@ test("筛选操作会同步到列表地址，供详情返回时复用", async ()
   );
 
   await screen.findByRole("row", { name: /贵州茅台/ });
+  openIndicatorFilters();
   fireEvent.change(screen.getByLabelText("市场筛选"), { target: { value: "SH" } });
   fireEvent.change(screen.getByLabelText("日 K MACD 信号"), { target: { value: "golden_cross:5d" } });
   fireEvent.click(screen.getByRole("button", { name: "MACD 背离：不限" }));
@@ -337,6 +356,41 @@ test("筛选操作会同步到列表地址，供详情返回时复用", async ()
   expect(screen.getByLabelText("当前列表地址")).toHaveTextContent("macd_recent_window=5d");
   expect(screen.getByLabelText("当前列表地址")).toHaveTextContent("macd_divergences=bottom_confirmed");
   expect(screen.getByLabelText("当前列表地址")).toHaveTextContent("macd_divergence_recent_window=5d");
+});
+
+test("BOLL 与 BBIBOLL 支持多选标签、结构和时间组合并立即刷新", async () => {
+  render(
+    <MemoryRouter>
+      <StockListPage />
+    </MemoryRouter>,
+  );
+
+  await screen.findByRole("row", { name: /贵州茅台/ });
+  openIndicatorFilters();
+  fireEvent.click(screen.getByRole("checkbox", { name: "BOLL 上轨突破" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "BOLL 向上扩张" }));
+  fireEvent.change(screen.getByLabelText("BOLL 当前价格位置"), {
+    target: { value: "above_upper" },
+  });
+  fireEvent.change(screen.getByLabelText("BOLL 出现时间"), { target: { value: "3d" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "BBIBOLL 收口中轨上阳线" }));
+  fireEvent.change(screen.getByLabelText("BBIBOLL 多空结构"), {
+    target: { value: "bullish" },
+  });
+  fireEvent.change(screen.getByLabelText("BBIBOLL 出现时间"), { target: { value: "5d" } });
+
+  await waitFor(() => expect(marketApi.getStocks).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      bollTags: ["upward_expansion", "upper_breakout"],
+      bollPosition: "above_upper",
+      bollRecentWindow: "3d",
+      bbibollPatterns: ["squeeze_bullish_above"],
+      bbibollStructure: "bullish",
+      bbibollRecentWindow: "5d",
+      page: 1,
+    }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  ));
 });
 
 test("股票行可使用 Enter 键进入详情", async () => {

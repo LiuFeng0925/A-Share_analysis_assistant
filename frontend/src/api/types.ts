@@ -23,6 +23,75 @@ export type KdjSignalZone = "low" | "middle" | "high" | "unknown";
 export type KdjSignalZoneFilter = Exclude<KdjSignalZone, "unknown">;
 export type KdjRecentWindow = "today" | "3d" | "5d";
 export type KdjQuality = "ok" | "partial" | "insufficient" | "error";
+export type BandQuality = "ok" | "partial" | "insufficient" | "error";
+export type BandPosition =
+  | "above_upper"
+  | "middle_to_upper"
+  | "lower_to_middle"
+  | "below_lower"
+  | "unknown";
+export type BandPositionFilter = Exclude<BandPosition, "unknown">;
+export type BandVolatility =
+  | "normal"
+  | "low_squeeze"
+  | "extreme_squeeze"
+  | "upward_expansion"
+  | "downward_expansion"
+  | "unknown";
+export type BandRunState = "normal" | "upper" | "lower" | "unknown";
+export type BollTagType =
+  | "low_squeeze"
+  | "extreme_squeeze"
+  | "upward_expansion"
+  | "downward_expansion"
+  | "upper_breakout"
+  | "lower_breakdown"
+  | "upper_reentry"
+  | "lower_reclaim"
+  | "walk_upper"
+  | "walk_lower"
+  | "upper_touch_reject"
+  | "lower_touch_reclaim";
+export type BollFilterTag = Exclude<
+  BollTagType,
+  "upper_touch_reject" | "lower_touch_reclaim"
+>;
+export type BandRecentWindow = "today" | "3d" | "5d";
+export type BbiDirection = "rising" | "falling" | "unclear" | "unknown";
+export type BbiStructure =
+  | "bullish"
+  | "bearish"
+  | "rising_below"
+  | "falling_above"
+  | "unclear"
+  | "unknown";
+export type BbiStructureFilter = Exclude<BbiStructure, "unknown">;
+export type BbiBollTagType =
+  | "low_squeeze"
+  | "extreme_squeeze"
+  | "upward_expansion"
+  | "downward_expansion"
+  | "walk_upper"
+  | "walk_lower"
+  | "upper_touch_reject"
+  | "lower_touch_reclaim"
+  | "squeeze_bullish_above"
+  | "squeeze_bearish_below"
+  | "uptrend_upper_breakout"
+  | "downtrend_lower_breakdown"
+  | "uptrend_upper_reentry"
+  | "downtrend_lower_reclaim"
+  | "continue_above_upper"
+  | "continue_below_lower";
+export type BbiBollPatternFilter =
+  | "squeeze_bullish_above"
+  | "squeeze_bearish_below"
+  | "uptrend_upper_breakout"
+  | "downtrend_lower_breakdown"
+  | "uptrend_upper_reentry"
+  | "downtrend_lower_reclaim"
+  | "continue_above_upper"
+  | "continue_below_lower";
 
 export interface MarketSummary {
   total: number;
@@ -66,6 +135,18 @@ export interface StockQuote {
   kdj_current_zone: KdjZone | null;
   kdj_quality: KdjQuality | null;
   macd_divergence_labels: MacdDivergenceFilter[];
+  boll_position: BandPosition | null;
+  boll_volatility: BandVolatility | null;
+  boll_run_state: BandRunState | null;
+  boll_quality: BandQuality | null;
+  boll_tags: BollTagType[];
+  bbiboll_position: BandPosition | null;
+  bbiboll_volatility: BandVolatility | null;
+  bbiboll_run_state: BandRunState | null;
+  bbiboll_middle_direction: BbiDirection | null;
+  bbiboll_structure: BbiStructure | null;
+  bbiboll_quality: BandQuality | null;
+  bbiboll_tags: BbiBollTagType[];
 }
 
 export interface StockPage {
@@ -97,6 +178,12 @@ export interface StockQuery {
   macdDivergences?: MacdDivergenceFilter[];
   macdDivergenceCross?: MacdDivergenceCrossFilter;
   macdDivergenceRecentWindow?: MacdDivergenceRecentWindow;
+  bollTags?: BollFilterTag[];
+  bollPosition?: BandPositionFilter;
+  bollRecentWindow?: BandRecentWindow;
+  bbibollPatterns?: BbiBollPatternFilter[];
+  bbibollStructure?: BbiStructureFilter;
+  bbibollRecentWindow?: BandRecentWindow;
 }
 
 export interface Bar {
@@ -229,4 +316,70 @@ export interface KdjIndicator {
   period: BarPeriod;
   summary: KdjSummary;
   items: KdjPoint[];
+}
+
+export interface BandPoint {
+  bar_time: string;
+  middle: number;
+  upper: number;
+  lower: number;
+  bandwidth: number | null;
+  percent_b: number;
+  position: BandPosition;
+  volatility: BandVolatility;
+  run_state: BandRunState;
+  is_intraday: boolean;
+  quality: BandQuality;
+}
+
+export interface BandTag {
+  tag_type: BollTagType | BbiBollTagType;
+  tag_time: string;
+  is_intraday: boolean;
+  recent_days: number | null;
+  quality: BandQuality;
+}
+
+export interface BollSummary {
+  calculated_at: string;
+  market_time: string | null;
+  middle: number | null;
+  upper: number | null;
+  lower: number | null;
+  bandwidth: number | null;
+  percent_b: number | null;
+  position: BandPosition;
+  volatility: BandVolatility;
+  run_state: BandRunState;
+  status: string;
+  is_intraday: boolean;
+  quality: BandQuality;
+}
+
+export interface BollIndicator {
+  market: Market;
+  code: string;
+  period: BarPeriod;
+  summary: BollSummary;
+  items: BandPoint[];
+  tags: BandTag[];
+}
+
+export interface BbiBollPoint extends BandPoint {
+  middle_direction: BbiDirection;
+  structure: BbiStructure;
+}
+
+export interface BbiBollSummary extends BollSummary {
+  middle_direction: BbiDirection;
+  structure: BbiStructure;
+}
+
+export interface BbiBollIndicator {
+  market: Market;
+  code: string;
+  period: BarPeriod;
+  summary: BbiBollSummary;
+  items: BbiBollPoint[];
+  tags: BandTag[];
 }

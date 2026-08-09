@@ -130,6 +130,45 @@ test("股票列表请求会重复携带 MACD 背离筛选参数", async () => {
   );
 });
 
+test("股票列表请求会重复携带 BOLL 与 BBIBOLL 分组筛选参数", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify({ items: [], total: 0, page: 1, page_size: 50 })),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  await marketApi.getStocks({
+    page: 1,
+    pageSize: 50,
+    sortBy: "code",
+    sortOrder: "asc",
+    bollTags: ["upper_breakout", "upward_expansion"],
+    bollPosition: "above_upper",
+    bollRecentWindow: "3d",
+    bbibollPatterns: ["squeeze_bullish_above", "uptrend_upper_breakout"],
+    bbibollStructure: "bullish",
+    bbibollRecentWindow: "5d",
+  });
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining("boll_tags=upper_breakout&boll_tags=upward_expansion"),
+    expect.any(Object),
+  );
+  expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "bbiboll_patterns=squeeze_bullish_above&bbiboll_patterns=uptrend_upper_breakout",
+    ),
+    expect.any(Object),
+  );
+  expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining("boll_position=above_upper&boll_recent_window=3d"),
+    expect.any(Object),
+  );
+  expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining("bbiboll_structure=bullish&bbiboll_recent_window=5d"),
+    expect.any(Object),
+  );
+});
+
 test("MACD 指标接口携带指定 K 线周期", async () => {
   const fetchMock = vi.fn().mockResolvedValue(
     new Response(JSON.stringify({ market: "SH", code: "600519", period: "1d", items: [] })),
@@ -155,6 +194,25 @@ test("KDJ 指标接口携带指定 K 线周期和取消信号", async () => {
 
   expect(fetchMock).toHaveBeenCalledWith(
     "/api/stocks/SH/600519/indicators/kdj?period=30m",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
+test("BOLL 与 BBIBOLL 指标接口分别携带指定周期", async () => {
+  const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(
+    new Response(JSON.stringify({ market: "SH", code: "600519", period: "30m", items: [] })),
+  ));
+  vi.stubGlobal("fetch", fetchMock);
+
+  await marketApi.getBollIndicator("SH", "600519", "30m");
+  await marketApi.getBbiBollIndicator("SH", "600519", "60m");
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/stocks/SH/600519/indicators/boll?period=30m",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/stocks/SH/600519/indicators/bbiboll?period=60m",
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
 });
