@@ -129,7 +129,13 @@ function namedMarkPoint({
       borderWidth: 1,
     },
     label: {
-      show: false,
+      show: true,
+      formatter: label,
+      position: direction === "bottom" ? "bottom" as const : "top" as const,
+      distance: 8,
+      color: weak ? tone.weakColor : tone.color,
+      fontSize: 10,
+      fontWeight: 700,
     },
     tooltip: {
       formatter: `${name}<br />${formatShanghaiDateTime(time)}<br />数值 ${formatMarketNumber(value)}`,

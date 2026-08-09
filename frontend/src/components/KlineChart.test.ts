@@ -243,6 +243,12 @@ describe("KlineChart", () => {
           name: string;
           symbolSize: number;
           itemStyle: { color: string };
+          label: {
+            show: boolean;
+            formatter: string;
+            position: string;
+            distance: number;
+          };
         }>;
       };
       markLine?: { data: unknown[] };
@@ -255,11 +261,23 @@ describe("KlineChart", () => {
         coord: ["2026-08-04T15:00:00+08:00", 5],
         name: "普通低点",
         symbolSize: 4,
+        label: expect.objectContaining({
+          show: true,
+          formatter: "低",
+          position: "bottom",
+          distance: 8,
+        }),
       }),
       expect.objectContaining({
         coord: ["2026-08-04T15:00:00+08:00", 15],
         name: "普通高点",
         symbolSize: 4,
+        label: expect.objectContaining({
+          show: true,
+          formatter: "高",
+          position: "top",
+          distance: 8,
+        }),
       }),
     ]));
   });
