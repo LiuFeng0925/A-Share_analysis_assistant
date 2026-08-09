@@ -32,6 +32,7 @@ PERIODS = {"1m", "5m", "15m", "30m", "60m", "1d", "1w", "1mo"}
 ADJUSTMENTS = {"none", "qfq", "hfq"}
 _EARLIEST_BAR_TIME = datetime(1990, 1, 1, tzinfo=SHANGHAI)
 _PROVIDER_LOCK_STRIPES = 256
+_HISTORY_HEAD_GAP_TOLERANCE_DAYS = {"1d": 7, "1w": 14, "1mo": 45}
 
 
 class BarQueryValidationError(ValueError):
@@ -206,7 +207,16 @@ class BarService:
         task = self._inflight.get(key)
         if task is None:
             task = asyncio.create_task(
-                self._query_and_cache(key, market, code, period, range_name, adjustment, now)
+                self._query_and_cache(
+                    key,
+                    market,
+                    code,
+                    period,
+                    range_name,
+                    adjustment,
+                    now,
+                    stock.list_date,
+                )
             )
             self._inflight[key] = task
             task.add_done_callback(
@@ -229,8 +239,11 @@ class BarService:
         range_name: str,
         adjustment: str,
         now: datetime,
+        list_date: date | None,
     ) -> list[Bar]:
-        bars = await self._query_bars(market, code, period, range_name, adjustment, now)
+        bars = await self._query_bars(
+            market, code, period, range_name, adjustment, now, list_date
+        )
         self._recent[key] = _RecentResult(monotonic() + self.query_ttl_seconds, tuple(bars))
         self._recent.move_to_end(key)
         self._prune_recent(monotonic())
@@ -253,6 +266,7 @@ class BarService:
         range_name: str,
         adjustment: str,
         now: datetime,
+        list_date: date | None,
     ) -> list[Bar]:
         start, end = self._range(now, range_name)
         storage_end = (
@@ -277,7 +291,15 @@ class BarService:
             fetched: list[Bar] = []
             try:
                 fetched = await self._fetch_history_increment(
-                    market, code, period, adjustment, start, end, cached, now
+                    market,
+                    code,
+                    period,
+                    adjustment,
+                    start,
+                    end,
+                    cached,
+                    now,
+                    list_date,
                 )
             except Exception:
                 if not cached:
@@ -337,10 +359,15 @@ class BarService:
         end: datetime,
         cached: list[Bar],
         now: datetime,
+        list_date: date | None,
     ) -> list[Bar]:
         fetch_start = start.date()
         if cached:
-            repair_start = self._earliest_daily_volume_repair_date(cached)
+            repair_start = (
+                self._earliest_daily_volume_repair_date(cached)
+                if period == "1d"
+                else None
+            )
             if period == "1d" and repair_start is not None:
                 return await self._fetch_daily_provider(
                     market,
@@ -351,6 +378,20 @@ class BarService:
                     adjustment,
                     force=True,
                 )
+
+            effective_start = max(start.date(), list_date or start.date())
+            first_cached_day = cached[0].bar_time.date()
+            tolerance_days = _HISTORY_HEAD_GAP_TOLERANCE_DAYS[period]
+            if first_cached_day > effective_start + timedelta(days=tolerance_days):
+                await self._fetch_daily_provider(
+                    market,
+                    code,
+                    effective_start,
+                    first_cached_day - timedelta(days=1),
+                    period,
+                    adjustment,
+                )
+
             tail = cached[-1]
             if period == "1d":
                 if tail.quality_status is not QualityStatus.OK:
@@ -366,7 +407,10 @@ class BarService:
                 if acquired_at >= now - timedelta(seconds=self.query_ttl_seconds):
                     return []
                 overlap_days = 7 if period == "1w" else 31
-                fetch_start = max(start.date(), tail.bar_time.date() - timedelta(days=overlap_days))
+                fetch_start = max(
+                    start.date(),
+                    tail.bar_time.date() - timedelta(days=overlap_days),
+                )
         return await self._fetch_daily_provider(
             market, code, fetch_start, end.date(), period, adjustment
         )

@@ -493,6 +493,56 @@ async def test_daily_query_refetches_partial_tail_and_overwrites_flat_quote_bar(
     assert bars[-1].quality_status is QualityStatus.OK
 
 
+async def test_daily_query_backfills_missing_history_before_fresh_cached_tail(
+    repository, fake_source
+):
+    now = datetime(2026, 8, 4, 15, 30, tzinfo=TZ)
+    requested_start = (now - timedelta(days=370)).date()
+    first_historical_day = requested_start + timedelta(days=1)
+    cached_tail = replace(
+        fake_source.bar_rows[1],
+        bar_time=datetime(2026, 8, 4, 15, 0, tzinfo=TZ),
+        acquired_at=now,
+    )
+    historical_bar = replace(
+        cached_tail,
+        bar_time=datetime(
+            first_historical_day.year,
+            first_historical_day.month,
+            first_historical_day.day,
+            15,
+            0,
+            tzinfo=TZ,
+        ),
+    )
+    fake_source.bar_rows = [historical_bar, cached_tail]
+    service = BarService(fake_source, repository, history_days=60)
+
+    initial_bars = await service.get_bars(
+        Market.SH,
+        "600519",
+        "1d",
+        "60d",
+        "qfq",
+        now,
+    )
+    assert [bar.bar_time.date() for bar in initial_bars] == [now.date()]
+    fake_source.daily_requests.clear()
+
+    bars = await service.get_bars(
+        Market.SH,
+        "600519",
+        "1d",
+        "1y",
+        "qfq",
+        now,
+    )
+
+    assert fake_source.daily_requests[-1].start == requested_start
+    assert bars[0].bar_time.date() == first_historical_day
+    assert bars[-1].bar_time.date() == now.date()
+
+
 async def test_daily_query_aggregates_today_from_thirty_minute_bars_when_quote_has_no_ohlc(
     repository, fake_source
 ):

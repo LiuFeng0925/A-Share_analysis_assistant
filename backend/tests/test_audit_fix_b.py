@@ -263,7 +263,7 @@ async def test_week_and_month_tail_refresh_only_uses_bounded_overlap(
 
     await service.get_bars(Market.SH, "600519", period, "60d", "qfq", now)
 
-    request = fake_source.daily_requests[0]
+    request = fake_source.daily_requests[-1]
     assert request.start == cached.bar_time.date() - timedelta(days=overlap_days)
     assert request.end == now.date()
 
