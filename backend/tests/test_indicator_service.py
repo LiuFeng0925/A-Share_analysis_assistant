@@ -428,6 +428,61 @@ async def test_indicator_service_recalculates_kdj_after_fetching_new_30m_bar(rep
     ]
 
 
+async def test_indicator_service_recalculates_bbiboll_after_older_bars_are_backfilled(
+    repository,
+):
+    first_now = datetime(2026, 8, 8, 16, 0, tzinfo=TZ)
+    second_now = first_now + timedelta(minutes=1)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    repository.upsert_stocks([stock])
+    initial_bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(61)]
+    repository.replace_trading_days({bar.bar_time.date() for bar in initial_bars})
+    repository.upsert_bars(initial_bars)
+    service = IndicatorService(repository)
+
+    await service.refresh_stock_bbiboll(
+        stock,
+        first_now,
+        market_open=False,
+        period="1d",
+    )
+    initial = repository.get_bbiboll(Market.SH, "600519", "1d")
+    assert initial is not None
+    assert len(initial.points) == 28
+
+    historical_start = date(2026, 2, 1)
+    historical_bars = [
+        replace(
+            daily_bar(0, 8.0 + index * 0.01),
+            bar_time=datetime.combine(
+                historical_start + timedelta(days=index),
+                time(15, 0),
+                tzinfo=TZ,
+            ),
+            acquired_at=second_now,
+        )
+        for index in range(100)
+    ]
+    repository.replace_trading_days(
+        {
+            *(bar.bar_time.date() for bar in historical_bars),
+            *(bar.bar_time.date() for bar in initial_bars),
+        }
+    )
+    repository.upsert_bars(historical_bars)
+
+    refreshed = await service.get_stock_bbiboll(
+        stock,
+        second_now,
+        market_open=False,
+        period="1d",
+    )
+
+    assert refreshed is not None
+    assert refreshed.summary.calculated_at == second_now
+    assert len(refreshed.points) == 128
+
+
 async def test_indicator_service_marks_cached_kdj_error_when_bar_refresh_fails(repository):
     first_now = datetime(2026, 7, 11, 11, 30, tzinfo=TZ)
     retry_now = datetime(2026, 7, 11, 11, 35, tzinfo=TZ)

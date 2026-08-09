@@ -463,10 +463,7 @@ class IndicatorService:
             latest_bar = bars[-1]
             if latest_bar.bar_time > calculation.summary.market_time:
                 return True
-            if (
-                latest_bar.bar_time == calculation.summary.market_time
-                and latest_bar.acquired_at > calculation.summary.calculated_at
-            ):
+            if max(bar.acquired_at for bar in bars) > calculation.summary.calculated_at:
                 return True
 
         latest_quote = await self._latest_quote(stock)
@@ -509,10 +506,7 @@ class IndicatorService:
             latest_bar = bars[-1]
             if latest_bar.bar_time > calculation.summary.market_time:
                 return True
-            if (
-                latest_bar.bar_time == calculation.summary.market_time
-                and latest_bar.acquired_at > calculation.summary.calculated_at
-            ):
+            if max(bar.acquired_at for bar in bars) > calculation.summary.calculated_at:
                 return True
         latest_quote = await self._latest_quote(stock)
         return bool(
