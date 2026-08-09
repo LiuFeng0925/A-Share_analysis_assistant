@@ -97,6 +97,41 @@ class BollTagType(StrEnum):
     LOWER_TOUCH_RECLAIM = "lower_touch_reclaim"
 
 
+class BbiDirection(StrEnum):
+    RISING = "rising"
+    FALLING = "falling"
+    UNCLEAR = "unclear"
+    UNKNOWN = "unknown"
+
+
+class BbiStructure(StrEnum):
+    BULLISH = "bullish"
+    BEARISH = "bearish"
+    RISING_BELOW = "rising_below"
+    FALLING_ABOVE = "falling_above"
+    UNCLEAR = "unclear"
+    UNKNOWN = "unknown"
+
+
+class BbiBollTagType(StrEnum):
+    LOW_SQUEEZE = "low_squeeze"
+    EXTREME_SQUEEZE = "extreme_squeeze"
+    UPWARD_EXPANSION = "upward_expansion"
+    DOWNWARD_EXPANSION = "downward_expansion"
+    WALK_UPPER = "walk_upper"
+    WALK_LOWER = "walk_lower"
+    UPPER_TOUCH_REJECT = "upper_touch_reject"
+    LOWER_TOUCH_RECLAIM = "lower_touch_reclaim"
+    SQUEEZE_BULLISH_ABOVE = "squeeze_bullish_above"
+    SQUEEZE_BEARISH_BELOW = "squeeze_bearish_below"
+    UPTREND_UPPER_BREAKOUT = "uptrend_upper_breakout"
+    DOWNTREND_LOWER_BREAKDOWN = "downtrend_lower_breakdown"
+    UPTREND_UPPER_REENTRY = "uptrend_upper_reentry"
+    DOWNTREND_LOWER_RECLAIM = "downtrend_lower_reclaim"
+    CONTINUE_ABOVE_UPPER = "continue_above_upper"
+    CONTINUE_BELOW_LOWER = "continue_below_lower"
+
+
 class MacdDivergenceDirection(StrEnum):
     BOTTOM = "bottom"
     TOP = "top"
@@ -275,3 +310,64 @@ class BollCalculation:
     summary: BollSummary
     points: tuple[BollPoint, ...]
     tags: tuple[BollTag, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class BbiBollPoint:
+    market: Market
+    code: str
+    period: str
+    bar_time: datetime
+    middle: float
+    upper: float
+    lower: float
+    bandwidth: float | None
+    percent_b: float
+    position: BandPosition
+    volatility: BandVolatility
+    run_state: BandRunState
+    middle_direction: BbiDirection
+    structure: BbiStructure
+    is_intraday: bool
+    quality: BandQuality
+
+
+@dataclass(frozen=True, slots=True)
+class BbiBollTag:
+    market: Market
+    code: str
+    period: str
+    tag_type: BbiBollTagType
+    tag_time: datetime
+    is_intraday: bool
+    recent_days: int | None
+    quality: BandQuality
+
+
+@dataclass(frozen=True, slots=True)
+class BbiBollSummary:
+    market: Market
+    code: str
+    period: str
+    calculated_at: datetime
+    market_time: datetime | None
+    middle: float | None
+    upper: float | None
+    lower: float | None
+    bandwidth: float | None
+    percent_b: float | None
+    position: BandPosition
+    volatility: BandVolatility
+    run_state: BandRunState
+    middle_direction: BbiDirection
+    structure: BbiStructure
+    status: str
+    is_intraday: bool
+    quality: BandQuality
+
+
+@dataclass(frozen=True, slots=True)
+class BbiBollCalculation:
+    summary: BbiBollSummary
+    points: tuple[BbiBollPoint, ...]
+    tags: tuple[BbiBollTag, ...] = ()
