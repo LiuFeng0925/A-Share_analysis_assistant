@@ -923,14 +923,18 @@ export function StockDetailPage() {
           <button type="button" aria-label="显示 BOLL" aria-pressed={bandOverlay === "boll"} onClick={() => setBandOverlay("boll")}>BOLL</button>
           <button type="button" aria-label="显示 BBIBOLL" aria-pressed={bandOverlay === "bbiboll"} onClick={() => setBandOverlay("bbiboll")}>BBIBOLL</button>
           <button type="button" aria-label="关闭布林线" aria-pressed={bandOverlay === "none"} onClick={() => setBandOverlay("none")}>关闭</button>
+          {bandOverlay !== "none" && (
+            <div
+              className="band-overlay-legend"
+              role="group"
+              aria-label={`${bandOverlay === "boll" ? "BOLL" : "BBIBOLL"} 三轨图例`}
+            >
+              <span className="band-legend-item is-upper"><i />上轨</span>
+              <span className="band-legend-item is-middle"><i />中轨</span>
+              <span className="band-legend-item is-lower"><i />下轨</span>
+            </div>
+          )}
         </div>
-
-        {visibleBars && (
-          <div className="bars-data-meta" aria-label="K 线数据状态">
-            <span>K 线来源 {visibleBars.source?.trim() || "未知"}</span>
-            <span>最后更新 {formatShanghaiDateTime(visibleBars.last_updated_at)}</span>
-          </div>
-        )}
 
         {latestBar && !matchingBarsError && (
           <div className="ohlc-strip" aria-label="最新一根 K 线">

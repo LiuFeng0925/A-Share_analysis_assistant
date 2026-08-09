@@ -139,6 +139,10 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   expect(await screen.findByText("BOLL 指标 · 日K")).toBeInTheDocument();
   expect(screen.getByText("BBIBOLL 指标 · 日K")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "显示 BOLL" })).toHaveAttribute("aria-pressed", "true");
+  const bollLegend = screen.getByRole("group", { name: "BOLL 三轨图例" });
+  expect(bollLegend).toHaveTextContent("上轨");
+  expect(bollLegend).toHaveTextContent("中轨");
+  expect(bollLegend).toHaveTextContent("下轨");
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("boll:above_upper:bullish");
   const bollGroup = screen.getByRole("group", { name: "BOLL 标签" });
   expect(bollGroup).toHaveTextContent("上轨突破");
@@ -151,8 +155,11 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   expect(screen.getByRole("group", { name: "BBIBOLL 标签" })).toHaveTextContent("多头结构");
 
   fireEvent.click(screen.getByRole("button", { name: "显示 BBIBOLL" }));
+  expect(screen.getByRole("group", { name: "BBIBOLL 三轨图例" })).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "BOLL 三轨图例" })).not.toBeInTheDocument();
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("bbiboll:above_upper:bullish");
   fireEvent.click(screen.getByRole("button", { name: "关闭布林线" }));
+  expect(screen.queryByRole("group", { name: /三轨图例/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("none:above_upper:bullish");
   expect(marketApi.getBollIndicator).toHaveBeenCalledWith("SH", "600519", "1d", expect.any(Object));
   expect(marketApi.getBbiBollIndicator).toHaveBeenCalledWith("SH", "600519", "1d", expect.any(Object));
@@ -733,7 +740,7 @@ test("首次市场状态请求失败后仍会静默重试并恢复刷新", async
   expect(screen.getByText("开市（交易中）")).toBeInTheDocument();
 });
 
-test("显示上海时间、数据来源与质量状态，非法时间使用占位", async () => {
+test("显示上海时间与质量状态但不展示 K 线来源元信息，非法时间使用占位", async () => {
   vi.mocked(marketApi.getStock).mockResolvedValue({
     ...stockDetailFixture,
     quality_status: "stale",
@@ -752,8 +759,8 @@ test("显示上海时间、数据来源与质量状态，非法时间使用占�
 
   expect(await screen.findByText("数据已过期")).toBeInTheDocument();
   expect(screen.getByText(/股票快照 时间未知/)).toBeInTheDocument();
-  expect(screen.getByText(/K 线来源 akshare/)).toBeInTheDocument();
-  expect(screen.getByText(/最后更新 2026-08-04 15:00:00/)).toBeInTheDocument();
+  expect(screen.queryByText(/K 线来源/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/最后更新 2026-08-04 15:00:00/)).not.toBeInTheDocument();
   expect(screen.getByText("动态柱")).toBeInTheDocument();
   expect(screen.getByText("SH.600519 · 未知")).toBeInTheDocument();
   expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(3);
