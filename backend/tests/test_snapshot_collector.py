@@ -164,13 +164,17 @@ async def test_scheduler_collects_only_when_market_is_open():
     assert open_collector.calls == 1
 
 
-async def test_scheduler_refreshes_indicators_after_successful_collection():
+async def test_scheduler_triggers_indicators_without_blocking_next_collection():
     clock = RecordingClock(True)
     collector = RecordingCollector()
     refresh_times: list[datetime] = []
+    refresh_started = asyncio.Event()
+    refresh_release = asyncio.Event()
 
     async def refresh_indicators(at: datetime) -> None:
+        refresh_started.set()
         refresh_times.append(at)
+        await refresh_release.wait()
 
     scheduler = create_scheduler(
         clock,
@@ -182,10 +186,19 @@ async def test_scheduler_refreshes_indicators_after_successful_collection():
         job for job in scheduler.get_jobs() if job.func.__name__ == "collect_if_open"
     )
 
-    await job.func()
+    await asyncio.wait_for(job.func(), timeout=0.1)
+    await asyncio.wait_for(refresh_started.wait(), timeout=0.1)
 
     assert collector.calls == 1
     assert len(refresh_times) == 1
+
+    await asyncio.wait_for(job.func(), timeout=0.1)
+
+    assert collector.calls == 2
+    assert len(refresh_times) == 1
+
+    refresh_release.set()
+    await asyncio.sleep(0)
 
 
 async def test_lifespan_uses_shanghai_date_for_trading_day_window(

@@ -22,6 +22,7 @@ class _SchedulerRuntime:
     shutdown_complete: asyncio.Event
     jobs_idle: asyncio.Event
     active_jobs: int = 0
+    indicator_task: asyncio.Task | None = None
 
 
 _RUNTIMES: WeakKeyDictionary[AsyncIOScheduler, _SchedulerRuntime] = WeakKeyDictionary()
@@ -56,6 +57,23 @@ def create_scheduler(
             if runtime.active_jobs == 0:
                 runtime.jobs_idle.set()
 
+    def trigger_indicator_refresh(at: datetime) -> None:
+        if indicator_callback is None:
+            return
+        if runtime.indicator_task is not None and not runtime.indicator_task.done():
+            logger.info("上一轮技术指标刷新仍在运行，本轮只更新行情快照")
+            return
+
+        async def refresh() -> None:
+            try:
+                await indicator_callback(at)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("技术指标刷新失败，继续保留上一批有效指标")
+
+        runtime.indicator_task = asyncio.create_task(refresh())
+
     async def collect_if_open() -> None:
         async def collect() -> None:
             now = datetime.now(SHANGHAI)
@@ -63,11 +81,7 @@ def create_scheduler(
                 return
             try:
                 await collector.collect_once(now)
-                if indicator_callback is not None:
-                    try:
-                        await indicator_callback(now)
-                    except Exception:
-                        logger.exception("技术指标刷新失败，继续保留上一批有效指标")
+                trigger_indicator_refresh(now)
             except Exception:
                 logger.exception("全市场行情采集失败，继续保留上一批有效数据")
 
@@ -121,3 +135,6 @@ async def shutdown_scheduler(scheduler: AsyncIOScheduler) -> None:
     scheduler.shutdown(wait=False)
     await runtime.shutdown_complete.wait()
     await runtime.jobs_idle.wait()
+    if runtime.indicator_task is not None and not runtime.indicator_task.done():
+        runtime.indicator_task.cancel()
+        await asyncio.gather(runtime.indicator_task, return_exceptions=True)
