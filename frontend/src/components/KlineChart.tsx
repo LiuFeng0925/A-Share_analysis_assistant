@@ -425,14 +425,25 @@ function buildIndicatorCrossLines(
 }
 
 function buildPsyCrossLines(psy: PsyIndicator | null | undefined, categories: string[]): VerticalLineDraft[] {
-  return buildIndicatorCrossLines(
-    "PSY",
-    psy?.items.map((item) => ({
-      bar_time: item.bar_time,
-      signal_type: item.ma_signal_type,
-    })) ?? [],
-    categories,
-  );
+  return (psy?.items ?? []).flatMap((item) => {
+    if (item.ma_signal_type === "golden_cross" && item.value !== null && item.value <= 25) {
+      return {
+        name: "PSY≤25 金叉",
+        time: chartTimeFor(item.bar_time, categories),
+        label: "≤25金叉",
+        direction: "bottom" as const,
+      };
+    }
+    if (item.ma_signal_type === "death_cross" && item.value !== null && item.value >= 75) {
+      return {
+        name: "PSY≥75 死叉",
+        time: chartTimeFor(item.bar_time, categories),
+        label: "≥75死叉",
+        direction: "top" as const,
+      };
+    }
+    return [];
+  });
 }
 
 export function buildKlineOption(

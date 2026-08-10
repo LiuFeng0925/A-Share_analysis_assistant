@@ -132,14 +132,54 @@ describe("KlineChart", () => {
     expect(series[4]).toEqual(expect.objectContaining({ type: "bar" }));
   });
 
-  test("传入 PSY 时绘制 PSY 快线、PSYMA 平滑线并标记两线交叉", () => {
+  test("传入 PSY 时绘制 PSY 快线、PSYMA 平滑线并只标记 25/75 极值区交叉", () => {
     const bars = {
       ...dailyBarsFixture,
       items: [
-        dailyBarsFixture.items[0],
+        { ...dailyBarsFixture.items[0], bar_time: "2026-08-01T15:00:00+08:00" },
+        { ...dailyBarsFixture.items[0], bar_time: "2026-08-02T15:00:00+08:00" },
+        { ...dailyBarsFixture.items[0], bar_time: "2026-08-03T15:00:00+08:00" },
+        { ...dailyBarsFixture.items[0], bar_time: "2026-08-04T15:00:00+08:00" },
+      ],
+    };
+    const psy = {
+      ...psyIndicatorFixture,
+      items: [
         {
-          ...dailyBarsFixture.items[0],
+          ...psyIndicatorFixture.items[0],
+          bar_time: "2026-08-01T15:00:00+08:00",
+          value: 55,
+          ma_value: 50,
+          zone: "neutral" as const,
+          signal_type: "cross_up_50" as const,
+          ma_signal_type: "golden_cross" as const,
+        },
+        {
+          ...psyIndicatorFixture.items[0],
+          bar_time: "2026-08-02T15:00:00+08:00",
+          value: 20,
+          ma_value: 18,
+          zone: "below_25" as const,
+          signal_type: "below_25" as const,
+          ma_signal_type: "golden_cross" as const,
+        },
+        {
+          ...psyIndicatorFixture.items[0],
+          bar_time: "2026-08-03T15:00:00+08:00",
+          value: 52,
+          ma_value: 54,
+          zone: "neutral" as const,
+          signal_type: "cross_down_50" as const,
+          ma_signal_type: "death_cross" as const,
+        },
+        {
+          ...psyIndicatorFixture.items[1],
           bar_time: "2026-08-04T15:00:00+08:00",
+          value: 83.33,
+          ma_value: 86.11,
+          zone: "above_75" as const,
+          signal_type: "above_75" as const,
+          ma_signal_type: "death_cross" as const,
         },
       ],
     };
@@ -151,7 +191,7 @@ describe("KlineChart", () => {
       undefined,
       undefined,
       "none",
-      psyIndicatorFixture,
+      psy,
     );
     const series = option.series as Array<{
       name: string;
@@ -172,18 +212,27 @@ describe("KlineChart", () => {
     ]);
     expect(psyLine).toEqual(expect.objectContaining({
       type: "line",
-      data: [88, 83.33],
+      data: [55, 20, 52, 83.33],
     }));
     expect(psyMaLine).toEqual(expect.objectContaining({
       type: "line",
-      data: [82, 86.11],
+      data: [50, 18, 54, 86.11],
     }));
+    const lineNames = psyLine?.markLine?.data.map((line) => line.name) ?? [];
     expect(psyLine?.markLine?.data).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "75 线", yAxis: 75 }),
       expect.objectContaining({ name: "50 线", yAxis: 50 }),
       expect.objectContaining({ name: "25 线", yAxis: 25 }),
-      expect.objectContaining({ name: "PSY 死叉", label: expect.objectContaining({ formatter: "死叉\n08-04" }) }),
+      expect.objectContaining({
+        name: "PSY≤25 金叉",
+        label: expect.objectContaining({ formatter: "≤25金叉\n08-02" }),
+      }),
+      expect.objectContaining({
+        name: "PSY≥75 死叉",
+        label: expect.objectContaining({ formatter: "≥75死叉\n08-04" }),
+      }),
     ]));
+    expect(lineNames).not.toEqual(expect.arrayContaining(["PSY 金叉", "PSY 死叉"]));
   });
 
   test("MACD 与 KDJ 共存时背离只在 MACD 副图标记且 K 线主图只保留普通高低点", () => {
