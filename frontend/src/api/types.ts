@@ -23,6 +23,12 @@ export type KdjSignalZone = "low" | "middle" | "high" | "unknown";
 export type KdjSignalZoneFilter = Exclude<KdjSignalZone, "unknown">;
 export type KdjRecentWindow = "today" | "3d" | "5d";
 export type KdjQuality = "ok" | "partial" | "insufficient" | "error";
+export type PsySignal = "none" | "above_75" | "below_25" | "cross_up_50" | "cross_down_50";
+export type PsyMaSignal = "none" | "golden_cross" | "death_cross";
+export type PsyZone = "above_75" | "below_25" | "neutral" | "unknown";
+export type PsyFilter = Exclude<PsySignal, "none">;
+export type PsyRecentWindow = "today" | "3d" | "5d";
+export type PsyQuality = "ok" | "partial" | "insufficient" | "error";
 export type BandQuality = "ok" | "partial" | "insufficient" | "error";
 export type BandPosition =
   | "above_upper"
@@ -134,6 +140,13 @@ export interface StockQuote {
   kdj_signal_zone: KdjSignalZone | null;
   kdj_current_zone: KdjZone | null;
   kdj_quality: KdjQuality | null;
+  psy_value: number | null;
+  psy_zone: PsyZone | null;
+  psy_signal_type: PsySignal | null;
+  psy_signal_time: string | null;
+  psy_recent_signal_days: number | null;
+  psy_signal_label: string | null;
+  psy_quality: PsyQuality | null;
   macd_divergence_labels: MacdDivergenceFilter[];
   boll_position: BandPosition | null;
   boll_volatility: BandVolatility | null;
@@ -175,6 +188,8 @@ export interface StockQuery {
   kdjSignal?: KdjSignalFilter;
   kdjSignalZone?: KdjSignalZoneFilter;
   kdjRecentWindow?: KdjRecentWindow;
+  psyFilter?: PsyFilter;
+  psyRecentWindow?: PsyRecentWindow;
   macdDivergences?: MacdDivergenceFilter[];
   macdDivergenceCross?: MacdDivergenceCrossFilter;
   macdDivergenceRecentWindow?: MacdDivergenceRecentWindow;
@@ -316,6 +331,41 @@ export interface KdjIndicator {
   period: BarPeriod;
   summary: KdjSummary;
   items: KdjPoint[];
+}
+
+export interface PsyPoint {
+  bar_time: string;
+  value: number | null;
+  ma_value: number | null;
+  zone: PsyZone;
+  signal_type: PsySignal;
+  ma_signal_type: PsyMaSignal;
+  is_intraday: boolean;
+  quality: PsyQuality;
+}
+
+export interface PsySummary {
+  calculated_at: string;
+  market_time: string | null;
+  value: number | null;
+  ma_value: number | null;
+  zone: PsyZone;
+  signal_type: PsySignal;
+  ma_signal_type: PsyMaSignal;
+  signal_time: string | null;
+  recent_signal_days: number | null;
+  recent_signal_label: string;
+  status: string;
+  is_intraday: boolean;
+  quality: PsyQuality;
+}
+
+export interface PsyIndicator {
+  market: Market;
+  code: string;
+  period: BarPeriod;
+  summary: PsySummary;
+  items: PsyPoint[];
 }
 
 export interface BandPoint {

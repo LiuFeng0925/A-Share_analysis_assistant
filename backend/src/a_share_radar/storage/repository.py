@@ -41,6 +41,13 @@ from a_share_radar.domain.indicators import (
     MacdQuality,
     MacdSignal,
     MacdSummary,
+    PsyCalculation,
+    PsyMaSignal,
+    PsyPoint,
+    PsyQuality,
+    PsySignal,
+    PsySummary,
+    PsyZone,
     ZeroAxisPosition,
 )
 from a_share_radar.domain.models import Bar, Market, QualityStatus, QuoteSnapshot, Stock
@@ -81,6 +88,13 @@ class StockQuoteRow:
     kdj_signal_zone: KdjSignalZone | None = None
     kdj_current_zone: KdjZone | None = None
     kdj_quality: KdjQuality | None = None
+    psy_value: float | None = None
+    psy_zone: PsyZone | None = None
+    psy_signal_type: PsySignal | None = None
+    psy_signal_time: datetime | None = None
+    psy_recent_signal_days: int | None = None
+    psy_signal_label: str | None = None
+    psy_quality: PsyQuality | None = None
     macd_divergence_labels: tuple[str, ...] = ()
     boll_position: BandPosition | None = None
     boll_volatility: BandVolatility | None = None
@@ -168,6 +182,8 @@ _QUOTE_COLUMNS = """
     m.recent_signal_label, m.zero_axis, m.quality,
     kdj.signal_type, CAST(kdj.signal_time AS VARCHAR), kdj.recent_signal_days,
     kdj.recent_signal_label, kdj.signal_zone, kdj.current_zone, kdj.quality,
+    psy.value, psy.zone, psy.signal_type, CAST(psy.signal_time AS VARCHAR),
+    psy.recent_signal_days, psy.recent_signal_label, psy.quality,
     (
       SELECT string_agg(DISTINCT d.direction || '_' || d.status, ',' ORDER BY d.direction || '_' || d.status)
       FROM indicator_macd_divergence d
@@ -202,6 +218,10 @@ _KDJ_JOIN = """
     LEFT JOIN indicator_kdj_latest kdj
       ON kdj.market = s.market AND kdj.code = s.code AND kdj.period = '1d'
 """
+_PSY_JOIN = """
+    LEFT JOIN indicator_psy_latest psy
+      ON psy.market = s.market AND psy.code = s.code AND psy.period = '1d'
+"""
 _BOLL_JOIN = """
     LEFT JOIN indicator_boll_latest boll
       ON boll.market = s.market AND boll.code = s.code AND boll.period = '1d'
@@ -211,8 +231,15 @@ _BBIBOLL_JOIN = """
       ON bbiboll.market = s.market AND bbiboll.code = s.code AND bbiboll.period = '1d'
 """
 _KDJ_RECENT_WINDOWS = {"today": 0, "3d": 2, "5d": 4}
+_PSY_RECENT_WINDOWS = _KDJ_RECENT_WINDOWS
 _BAND_RECENT_WINDOWS = _KDJ_RECENT_WINDOWS
 _MACD_RECENT_WINDOWS = {"today": 0, "3d": 2, "5d": 4, "10d": 9, "20d": 19}
+_PSY_FILTERS = {
+    PsySignal.ABOVE_75.value,
+    PsySignal.BELOW_25.value,
+    PsySignal.CROSS_UP_50.value,
+    PsySignal.CROSS_DOWN_50.value,
+}
 _MACD_DIVERGENCE_KEYS = {
     "bottom_forming": ("bottom", "forming"),
     "bottom_confirmed": ("bottom", "confirmed"),
@@ -849,6 +876,8 @@ class MarketRepository:
         kdj_signal: str | None = None,
         kdj_signal_zone: str | None = None,
         kdj_recent_window: str | None = None,
+        psy_filter: str | None = None,
+        psy_recent_window: str | None = None,
         macd_divergences: list[str] | None = None,
         macd_divergence_cross: str | None = None,
         macd_divergence_recent_window: str | None = None,
@@ -891,6 +920,10 @@ class MarketRepository:
             raise ValueError(f"不支持的 KDJ 信号区域：{kdj_signal_zone}")
         if kdj_recent_window is not None and kdj_recent_window not in _KDJ_RECENT_WINDOWS:
             raise ValueError(f"不支持的 KDJ 最近时间：{kdj_recent_window}")
+        if psy_filter is not None and psy_filter not in _PSY_FILTERS:
+            raise ValueError(f"不支持的 PSY 筛选：{psy_filter}")
+        if psy_recent_window is not None and psy_recent_window not in _PSY_RECENT_WINDOWS:
+            raise ValueError(f"不支持的 PSY 最近时间：{psy_recent_window}")
         if macd_divergences is not None:
             unsupported_divergences = set(macd_divergences) - _MACD_DIVERGENCE_KEYS.keys()
             if unsupported_divergences:
@@ -968,6 +1001,19 @@ class MarketRepository:
             conditions.append("kdj.recent_signal_days IS NOT NULL")
             conditions.append("kdj.recent_signal_days BETWEEN 0 AND ?")
             parameters.append(_KDJ_RECENT_WINDOWS[kdj_recent_window])
+        if psy_filter is not None or psy_recent_window is not None:
+            conditions.append("psy.quality NOT IN ('error', 'insufficient')")
+        if psy_filter in _PSY_FILTERS:
+            conditions.append("psy.signal_type = ?")
+            parameters.append(psy_filter)
+        elif psy_recent_window is not None:
+            conditions.append(
+                "psy.signal_type IN ('above_75', 'below_25', 'cross_up_50', 'cross_down_50')"
+            )
+        if psy_recent_window is not None:
+            conditions.append("psy.recent_signal_days IS NOT NULL")
+            conditions.append("psy.recent_signal_days BETWEEN 0 AND ?")
+            parameters.append(_PSY_RECENT_WINDOWS[psy_recent_window])
         if (
             macd_divergences
             or macd_divergence_cross is not None
@@ -1074,6 +1120,7 @@ class MarketRepository:
                 FROM stock_master s
                 {_MACD_JOIN}
                 {_KDJ_JOIN}
+                {_PSY_JOIN}
                 {_BOLL_JOIN}
                 {_BBIBOLL_JOIN}
                 {where_clause}
@@ -1088,6 +1135,7 @@ class MarketRepository:
                   ON q.market = s.market AND q.code = s.code
                 {_MACD_JOIN}
                 {_KDJ_JOIN}
+                {_PSY_JOIN}
                 {_BOLL_JOIN}
                 {_BBIBOLL_JOIN}
                 {where_clause}
@@ -1114,6 +1162,7 @@ class MarketRepository:
                   ON q.market = s.market AND q.code = s.code
                 {_MACD_JOIN}
                 {_KDJ_JOIN}
+                {_PSY_JOIN}
                 {_BOLL_JOIN}
                 {_BBIBOLL_JOIN}
                 WHERE s.market = ? AND s.code = ?
@@ -1624,6 +1673,143 @@ class MarketRepository:
             for row in point_rows
         )
         return KdjCalculation(summary=summary, points=points)
+
+    def upsert_psy(self, calculation: PsyCalculation) -> None:
+        summary = calculation.summary
+        point_rows = [
+            (
+                point.market.value,
+                point.code,
+                point.period,
+                point.bar_time,
+                point.value,
+                point.ma_value,
+                point.zone.value,
+                point.signal_type.value,
+                point.ma_signal_type.value,
+                point.is_intraday,
+                point.quality.value,
+            )
+            for point in calculation.points
+        ]
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                connection.execute(
+                    """
+                    INSERT OR REPLACE INTO indicator_psy_latest (
+                      market, code, period, calculated_at, market_time, value, ma_value,
+                      zone, signal_type, ma_signal_type, signal_time, recent_signal_days,
+                      recent_signal_label, status, is_intraday, quality
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        summary.market.value,
+                        summary.code,
+                        summary.period,
+                        summary.calculated_at,
+                        summary.market_time,
+                        summary.value,
+                        summary.ma_value,
+                        summary.zone.value,
+                        summary.signal_type.value,
+                        summary.ma_signal_type.value,
+                        summary.signal_time,
+                        summary.recent_signal_days,
+                        summary.recent_signal_label,
+                        summary.status,
+                        summary.is_intraday,
+                        summary.quality.value,
+                    ),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM indicator_psy_series
+                    WHERE market = ? AND code = ? AND period = ?
+                    """,
+                    (summary.market.value, summary.code, summary.period),
+                )
+                if point_rows:
+                    connection.executemany(
+                        """
+                        INSERT INTO indicator_psy_series (
+                          market, code, period, bar_time, value, ma_value, zone,
+                          signal_type, ma_signal_type, is_intraday, quality
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        point_rows,
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    def get_psy(self, market: Market, code: str, period: str = "1d") -> PsyCalculation | None:
+        with self.database.lock:
+            connection = self.database.connection
+            summary_row = connection.execute(
+                """
+                SELECT market, code, period, CAST(calculated_at AS VARCHAR),
+                       CAST(market_time AS VARCHAR), value, ma_value, zone, signal_type,
+                       ma_signal_type, CAST(signal_time AS VARCHAR), recent_signal_days,
+                       recent_signal_label, status, is_intraday, quality
+                FROM indicator_psy_latest
+                WHERE market = ? AND code = ? AND period = ?
+                """,
+                (market.value, code, period),
+            ).fetchone()
+            if summary_row is None:
+                return None
+            point_rows = connection.execute(
+                """
+                SELECT market, code, period, CAST(bar_time AS VARCHAR),
+                       value, ma_value, zone, signal_type, ma_signal_type, is_intraday, quality
+                FROM indicator_psy_series
+                WHERE market = ? AND code = ? AND period = ?
+                ORDER BY bar_time ASC
+                """,
+                (market.value, code, period),
+            ).fetchall()
+        summary = PsySummary(
+            market=Market(summary_row[0]),
+            code=summary_row[1],
+            period=summary_row[2],
+            calculated_at=datetime.fromisoformat(summary_row[3]),
+            market_time=(
+                None if summary_row[4] is None else datetime.fromisoformat(summary_row[4])
+            ),
+            value=summary_row[5],
+            ma_value=summary_row[6],
+            zone=PsyZone(summary_row[7]),
+            signal_type=PsySignal(summary_row[8]),
+            ma_signal_type=PsyMaSignal(summary_row[9]),
+            signal_time=(
+                None if summary_row[10] is None else datetime.fromisoformat(summary_row[10])
+            ),
+            recent_signal_days=summary_row[11],
+            recent_signal_label=summary_row[12],
+            status=summary_row[13],
+            is_intraday=summary_row[14],
+            quality=PsyQuality(summary_row[15]),
+        )
+        points = tuple(
+            PsyPoint(
+                market=Market(row[0]),
+                code=row[1],
+                period=row[2],
+                bar_time=datetime.fromisoformat(row[3]),
+                value=row[4],
+                ma_value=row[5],
+                zone=PsyZone(row[6]),
+                signal_type=PsySignal(row[7]),
+                ma_signal_type=PsyMaSignal(row[8]),
+                is_intraday=row[9],
+                quality=PsyQuality(row[10]),
+            )
+            for row in point_rows
+        )
+        return PsyCalculation(summary=summary, points=points)
 
     def upsert_boll(self, calculation: BollCalculation) -> None:
         summary = calculation.summary
@@ -2219,26 +2405,33 @@ class MarketRepository:
             kdj_signal_zone=None if row[29] is None else KdjSignalZone(row[29]),
             kdj_current_zone=None if row[30] is None else KdjZone(row[30]),
             kdj_quality=None if row[31] is None else KdjQuality(row[31]),
+            psy_value=row[32],
+            psy_zone=None if row[33] is None else PsyZone(row[33]),
+            psy_signal_type=None if row[34] is None else PsySignal(row[34]),
+            psy_signal_time=None if row[35] is None else datetime.fromisoformat(row[35]),
+            psy_recent_signal_days=row[36],
+            psy_signal_label=row[37],
+            psy_quality=None if row[38] is None else PsyQuality(row[38]),
             macd_divergence_labels=(
-                () if row[32] is None else tuple(dict.fromkeys(row[32].split(",")))
+                () if row[39] is None else tuple(dict.fromkeys(row[39].split(",")))
             ),
-            boll_position=None if row[33] is None else BandPosition(row[33]),
-            boll_volatility=None if row[34] is None else BandVolatility(row[34]),
-            boll_run_state=None if row[35] is None else BandRunState(row[35]),
-            boll_quality=None if row[36] is None else BandQuality(row[36]),
-            boll_tags=() if row[37] is None else tuple(dict.fromkeys(row[37].split(","))),
-            bbiboll_position=None if row[38] is None else BandPosition(row[38]),
+            boll_position=None if row[40] is None else BandPosition(row[40]),
+            boll_volatility=None if row[41] is None else BandVolatility(row[41]),
+            boll_run_state=None if row[42] is None else BandRunState(row[42]),
+            boll_quality=None if row[43] is None else BandQuality(row[43]),
+            boll_tags=() if row[44] is None else tuple(dict.fromkeys(row[44].split(","))),
+            bbiboll_position=None if row[45] is None else BandPosition(row[45]),
             bbiboll_volatility=(
-                None if row[39] is None else BandVolatility(row[39])
+                None if row[46] is None else BandVolatility(row[46])
             ),
-            bbiboll_run_state=None if row[40] is None else BandRunState(row[40]),
+            bbiboll_run_state=None if row[47] is None else BandRunState(row[47]),
             bbiboll_middle_direction=(
-                None if row[41] is None else BbiDirection(row[41])
+                None if row[48] is None else BbiDirection(row[48])
             ),
-            bbiboll_structure=None if row[42] is None else BbiStructure(row[42]),
-            bbiboll_quality=None if row[43] is None else BandQuality(row[43]),
+            bbiboll_structure=None if row[49] is None else BbiStructure(row[49]),
+            bbiboll_quality=None if row[50] is None else BandQuality(row[50]),
             bbiboll_tags=(
-                () if row[44] is None else tuple(dict.fromkeys(row[44].split(",")))
+                () if row[51] is None else tuple(dict.fromkeys(row[51].split(",")))
             ),
         )
 

@@ -8,6 +8,7 @@ import {
   dailyBarsFixture,
   kdjIndicatorFixture,
   macdIndicatorFixture,
+  psyIndicatorFixture,
   todayBarsFixture,
 } from "../test/fixtures";
 import { buildKlineOption, KlineChart } from "./KlineChart";
@@ -129,6 +130,60 @@ describe("KlineChart", () => {
     ]);
     expect(series[2]).toEqual(expect.objectContaining({ type: "line" }));
     expect(series[4]).toEqual(expect.objectContaining({ type: "bar" }));
+  });
+
+  test("传入 PSY 时绘制 PSY 快线、PSYMA 平滑线并标记两线交叉", () => {
+    const bars = {
+      ...dailyBarsFixture,
+      items: [
+        dailyBarsFixture.items[0],
+        {
+          ...dailyBarsFixture.items[0],
+          bar_time: "2026-08-04T15:00:00+08:00",
+        },
+      ],
+    };
+    const option = buildKlineOption(
+      bars,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "none",
+      psyIndicatorFixture,
+    );
+    const series = option.series as Array<{
+      name: string;
+      type: string;
+      data: unknown[];
+      markLine?: { data: Array<{ name: string; yAxis?: number; label?: { formatter: string } }> };
+    }>;
+    const legend = option.legend as { data: string[] };
+    const psyLine = series.find((item) => item.name === "PSY");
+    const psyMaLine = series.find((item) => item.name === "PSYMA");
+
+    expect(legend.data).toEqual(["PSY", "PSYMA"]);
+    expect(series.map((item) => item.name)).toEqual([
+      "K 线",
+      "成交量",
+      "PSY",
+      "PSYMA",
+    ]);
+    expect(psyLine).toEqual(expect.objectContaining({
+      type: "line",
+      data: [88, 83.33],
+    }));
+    expect(psyMaLine).toEqual(expect.objectContaining({
+      type: "line",
+      data: [82, 86.11],
+    }));
+    expect(psyLine?.markLine?.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "75 线", yAxis: 75 }),
+      expect.objectContaining({ name: "50 线", yAxis: 50 }),
+      expect.objectContaining({ name: "25 线", yAxis: 25 }),
+      expect.objectContaining({ name: "PSY 死叉", label: expect.objectContaining({ formatter: "死叉\n08-04" }) }),
+    ]));
   });
 
   test("MACD 与 KDJ 共存时背离只在 MACD 副图标记且 K 线主图只保留普通高低点", () => {

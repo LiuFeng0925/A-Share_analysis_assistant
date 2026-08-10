@@ -8,6 +8,7 @@ import type {
   KdjIndicator,
   MacdDivergence,
   MacdIndicator,
+  PsyIndicator,
 } from "../api/types";
 import {
   formatMarketNumber,
@@ -76,6 +77,12 @@ function kdjSignalZoneLabel(value: KdjIndicator["items"][number]["signal_zone"])
   if (value === "middle") return "中位";
   if (value === "high") return "高位";
   return "";
+}
+
+function psyMaSignalLabel(value: PsyIndicator["items"][number]["ma_signal_type"]) {
+  if (value === "golden_cross") return "金叉";
+  if (value === "death_cross") return "死叉";
+  return "无交叉";
 }
 
 function sameBarTime(left: string, right: string) {
@@ -262,6 +269,7 @@ function tooltipContent(
   dataIndex: number,
   macd?: MacdIndicator | null,
   kdj?: KdjIndicator | null,
+  psy?: PsyIndicator | null,
   band?: BollIndicator | BbiBollIndicator | null,
   bandName: "BOLL" | "BBIBOLL" = "BOLL",
 ) {
@@ -269,6 +277,7 @@ function tooltipContent(
   if (!bar) return "暂无 K 线数据";
   const macdPoint = macd?.items.find((item) => sameBarTime(item.bar_time, bar.bar_time));
   const kdjPoint = kdj?.items.find((item) => sameBarTime(item.bar_time, bar.bar_time));
+  const psyPoint = psy?.items.find((item) => sameBarTime(item.bar_time, bar.bar_time));
   const bandPoint = band?.items.find((item) => sameBarTime(item.bar_time, bar.bar_time));
   const divergences = series.period === "1d"
     ? macd?.divergences.filter((event) => relatedDivergenceTime(event, bar.bar_time)) ?? []
@@ -287,6 +296,12 @@ function tooltipContent(
       : null,
     kdjPoint
       ? `${kdjZoneLabel(kdjPoint.current_zone)}　${kdjSignalZoneLabel(kdjPoint.signal_zone)}${kdjSignalLabel(kdjPoint.signal_type)}　${kdjPoint.is_intraday ? "盘中动态" : "已确认"}`
+      : null,
+    psyPoint
+      ? `PSY ${formatMarketNumber(psyPoint.value)}　PSYMA ${formatMarketNumber(psyPoint.ma_value)}`
+      : null,
+    psyPoint
+      ? `${psyPoint.zone === "above_75" ? "PSY ≥ 75" : psyPoint.zone === "below_25" ? "PSY ≤ 25" : "PSY 中性"}　${psyMaSignalLabel(psyPoint.ma_signal_type)}`
       : null,
     bandPoint
       ? `${bandName} UP ${formatMarketNumber(bandPoint.upper)}　MID ${formatMarketNumber(bandPoint.middle)}　LOW ${formatMarketNumber(bandPoint.lower)}`
@@ -393,7 +408,7 @@ function buildMacdCrossLines(macd: MacdIndicator | null | undefined, categories:
 }
 
 function buildIndicatorCrossLines(
-  indicatorName: "MACD" | "KDJ",
+  indicatorName: "MACD" | "KDJ" | "PSY",
   items: Array<{ bar_time: string; signal_type: "none" | "golden_cross" | "death_cross" }>,
   categories: string[],
 ): VerticalLineDraft[] {
@@ -409,6 +424,17 @@ function buildIndicatorCrossLines(
   });
 }
 
+function buildPsyCrossLines(psy: PsyIndicator | null | undefined, categories: string[]): VerticalLineDraft[] {
+  return buildIndicatorCrossLines(
+    "PSY",
+    psy?.items.map((item) => ({
+      bar_time: item.bar_time,
+      signal_type: item.ma_signal_type,
+    })) ?? [],
+    categories,
+  );
+}
+
 export function buildKlineOption(
   series: BarSeries,
   zoom: ZoomWindow = defaultZoomForSeries(series),
@@ -417,9 +443,11 @@ export function buildKlineOption(
   boll?: BollIndicator | null,
   bbiBoll?: BbiBollIndicator | null,
   bandOverlay: BandOverlay = "none",
+  psy?: PsyIndicator | null,
 ): EChartsOption {
   const activeMacd = macd?.period === series.period ? macd : null;
   const activeKdj = kdj?.period === series.period ? kdj : null;
+  const activePsy = psy?.period === series.period ? psy : null;
   const activeBoll = boll?.period === series.period ? boll : null;
   const activeBbiBoll = bbiBoll?.period === series.period ? bbiBoll : null;
   const activeBand = bandOverlay === "boll"
@@ -430,7 +458,33 @@ export function buildKlineOption(
   const bandPrefix = bandOverlay === "bbiboll" ? "BBIBOLL" : "BOLL";
   const hasMacd = Boolean(activeMacd?.items.length);
   const hasKdj = Boolean(activeKdj?.items.length);
-  const hasIndicators = hasMacd || hasKdj;
+  const hasPsy = Boolean(activePsy?.items.length);
+  const indicatorOrder = [
+    ...(hasMacd ? ["macd" as const] : []),
+    ...(hasKdj ? ["kdj" as const] : []),
+    ...(hasPsy ? ["psy" as const] : []),
+  ];
+  type IndicatorPanel = typeof indicatorOrder[number];
+  const panelCount = indicatorOrder.length;
+  const hasIndicators = panelCount > 0;
+  const indicatorAxisIndex = (panel: IndicatorPanel) => 2 + indicatorOrder.indexOf(panel);
+  const macdAxisIndex = hasMacd ? indicatorAxisIndex("macd") : -1;
+  const kdjAxisIndex = hasKdj ? indicatorAxisIndex("kdj") : -1;
+  const psyAxisIndex = hasPsy ? indicatorAxisIndex("psy") : -1;
+  const panelTitleTops = panelCount >= 3
+    ? ["49.5%", "63%", "76.5%"]
+    : panelCount === 2
+      ? ["55.5%", "72%"]
+      : ["70.5%"];
+  const panelLegendTops = panelCount >= 3
+    ? ["49.2%", "62.7%", "76.2%"]
+    : panelCount === 2
+      ? ["55.2%", "71.7%"]
+      : ["70.2%"];
+  const panelTitleTop = (panel: IndicatorPanel) =>
+    panelTitleTops[indicatorOrder.indexOf(panel)] ?? "70.5%";
+  const panelLegendTop = (panel: IndicatorPanel) =>
+    panelLegendTops[indicatorOrder.indexOf(panel)] ?? "70.2%";
   const categories = series.items.map((bar) => bar.bar_time);
   const candles = series.items.map((bar) => [
     bar.open_price,
@@ -456,17 +510,20 @@ export function buildKlineOption(
   const kValues = categories.map((time) => kdjByTime.get(time)?.k_value ?? null);
   const dValues = categories.map((time) => kdjByTime.get(time)?.d_value ?? null);
   const jValues = categories.map((time) => kdjByTime.get(time)?.j_value ?? null);
+  const psyByTime = new Map(activePsy?.items.map((item) => [item.bar_time, item]) ?? []);
+  const psyValues = categories.map((time) => psyByTime.get(time)?.value ?? null);
+  const psyMaValues = categories.map((time) => psyByTime.get(time)?.ma_value ?? null);
   const bandByTime = new Map(activeBand?.items.map((item) => [item.bar_time, item]) ?? []);
   const bandUpper = categories.map((time) => bandByTime.get(time)?.upper ?? null);
   const bandMiddle = categories.map((time) => bandByTime.get(time)?.middle ?? null);
   const bandLower = categories.map((time) => bandByTime.get(time)?.lower ?? null);
-  const kdjAxisIndex = hasMacd ? 3 : 2;
   const divergences = series.period === "1d" ? activeMacd?.divergences ?? [] : [];
   const kdjCrossLines = mergeVerticalLines(buildIndicatorCrossLines(
     "KDJ",
     activeKdj?.items ?? [],
     categories,
   ));
+  const psyCrossLines = mergeVerticalLines(buildPsyCrossLines(activePsy, categories));
   const pricePivotMarks = buildPlainPivotMarks(series);
   const diffDivergenceLines = mergeVerticalLines([
     ...buildDiffEventLines(divergences, categories),
@@ -474,14 +531,14 @@ export function buildKlineOption(
   ]);
   const axisLabelFormatter = (value: string) =>
     formatShanghaiAxisLabel(value, series.period, series.range);
-  const linkedAxes = Array.from({ length: 2 + Number(hasMacd) + Number(hasKdj) }, (_, i) => i);
+  const linkedAxes = Array.from({ length: 2 + panelCount }, (_, i) => i);
 
   const titles = [
     ...(hasMacd
       ? [{
           text: `MACD（${PERIOD_LABELS[series.period] ?? series.period}）`,
           left: 56,
-          top: hasKdj ? "55.5%" : "70.5%",
+          top: panelTitleTop("macd"),
           textStyle: { color: "#172033", fontSize: 12, fontWeight: 700 },
         }]
       : []),
@@ -489,7 +546,15 @@ export function buildKlineOption(
       ? [{
           text: `KDJ（${PERIOD_LABELS[series.period] ?? series.period}）`,
           left: 56,
-          top: "72%",
+          top: panelTitleTop("kdj"),
+          textStyle: { color: "#172033", fontSize: 12, fontWeight: 700 },
+        }]
+      : []),
+    ...(hasPsy
+      ? [{
+          text: `PSY（${PERIOD_LABELS[series.period] ?? series.period}）`,
+          left: 56,
+          top: panelTitleTop("psy"),
           textStyle: { color: "#172033", fontSize: 12, fontWeight: 700 },
         }]
       : []),
@@ -500,7 +565,7 @@ export function buildKlineOption(
           data: ["DIFF", "DEA", "MACD 柱"],
           formatter: (name: string) => MACD_LEGEND_LABELS[name] ?? name,
           left: 148,
-          top: hasKdj ? "55.2%" : "70.2%",
+          top: panelLegendTop("macd"),
           itemWidth: 18,
           itemHeight: 8,
           textStyle: { color: "#687386", fontSize: 11 },
@@ -510,7 +575,17 @@ export function buildKlineOption(
       ? [{
           data: ["K", "D", "J"],
           left: 138,
-          top: "71.7%",
+          top: panelLegendTop("kdj"),
+          itemWidth: 18,
+          itemHeight: 8,
+          textStyle: { color: "#687386", fontSize: 11 },
+        }]
+      : []),
+    ...(hasPsy
+      ? [{
+          data: ["PSY", "PSYMA"],
+          left: 132,
+          top: panelLegendTop("psy"),
           itemWidth: 18,
           itemHeight: 8,
           textStyle: { color: "#687386", fontSize: 11 },
@@ -533,12 +608,21 @@ export function buildKlineOption(
           first?.dataIndex ?? -1,
           activeMacd,
           activeKdj,
+          activePsy,
           activeBand,
           bandPrefix,
         );
       },
     },
-    grid: hasMacd && hasKdj
+    grid: panelCount >= 3
+      ? [
+          { left: 56, right: 78, top: 24, height: "31%" },
+          { left: 56, right: 78, top: "38%", height: "7%" },
+          { left: 56, right: 78, top: "50%", height: "8%" },
+          { left: 56, right: 78, top: "63.5%", height: "8%" },
+          { left: 56, right: 78, top: "77%", height: "10%" },
+        ]
+      : panelCount === 2
       ? [
           { left: 56, right: 78, top: 24, height: "35%" },
           { left: 56, right: 78, top: "42%", height: "8%" },
@@ -583,9 +667,9 @@ export function buildKlineOption(
               type: "category" as const,
               data: categories,
               boundaryGap: false,
-              gridIndex: 2,
+              gridIndex: macdAxisIndex,
               axisLabel: {
-                show: !hasKdj,
+                show: indicatorOrder.at(-1) === "macd",
                 color: "#687386",
                 hideOverlap: true,
                 formatter: axisLabelFormatter,
@@ -602,6 +686,24 @@ export function buildKlineOption(
               boundaryGap: false,
               gridIndex: kdjAxisIndex,
               axisLabel: {
+                show: indicatorOrder.at(-1) === "kdj",
+                color: "#687386",
+                hideOverlap: true,
+                formatter: axisLabelFormatter,
+              },
+              axisLine: { lineStyle: { color: "#dce2ec" } },
+            },
+          ]
+        : []),
+      ...(hasPsy
+        ? [
+            {
+              type: "category" as const,
+              data: categories,
+              boundaryGap: false,
+              gridIndex: psyAxisIndex,
+              axisLabel: {
+                show: indicatorOrder.at(-1) === "psy",
                 color: "#687386",
                 hideOverlap: true,
                 formatter: axisLabelFormatter,
@@ -628,7 +730,7 @@ export function buildKlineOption(
         ? [
             {
               scale: true,
-              gridIndex: 2,
+              gridIndex: macdAxisIndex,
               splitLine: { lineStyle: { color: "#edf0f5" } },
               axisLabel: { color: "#687386" },
             },
@@ -642,6 +744,17 @@ export function buildKlineOption(
               position: "left" as const,
               min: (extent: { min: number }) => Math.min(0, Math.floor(extent.min - 5)),
               max: (extent: { max: number }) => Math.max(100, Math.ceil(extent.max + 5)),
+              splitLine: { show: false },
+              axisLabel: { color: "#687386" },
+            },
+          ]
+        : []),
+      ...(hasPsy
+        ? [
+            {
+              min: 0,
+              max: 100,
+              gridIndex: psyAxisIndex,
               splitLine: { show: false },
               axisLabel: { color: "#687386" },
             },
@@ -722,8 +835,8 @@ export function buildKlineOption(
             {
               name: "DIFF",
               type: "line" as const,
-              xAxisIndex: 2,
-              yAxisIndex: 2,
+              xAxisIndex: macdAxisIndex,
+              yAxisIndex: macdAxisIndex,
               showSymbol: false,
               smooth: true,
               lineStyle: { width: 1.4, color: "#3157d5" },
@@ -735,8 +848,8 @@ export function buildKlineOption(
             {
               name: "DEA",
               type: "line" as const,
-              xAxisIndex: 2,
-              yAxisIndex: 2,
+              xAxisIndex: macdAxisIndex,
+              yAxisIndex: macdAxisIndex,
               showSymbol: false,
               smooth: true,
               lineStyle: { width: 1.4, color: "#f59f00" },
@@ -745,8 +858,8 @@ export function buildKlineOption(
             {
               name: "MACD 柱",
               type: "bar" as const,
-              xAxisIndex: 2,
-              yAxisIndex: 2,
+              xAxisIndex: macdAxisIndex,
+              yAxisIndex: macdAxisIndex,
               data: histogram,
             },
           ]
@@ -832,6 +945,73 @@ export function buildKlineOption(
             },
           ]
         : []),
+      ...(hasPsy
+        ? [
+            {
+              name: "PSY",
+              type: "line" as const,
+              xAxisIndex: psyAxisIndex,
+              yAxisIndex: psyAxisIndex,
+              showSymbol: false,
+              smooth: true,
+              lineStyle: { width: 1.5, color: "#3157d5" },
+              data: psyValues,
+              markLine: {
+                silent: true,
+                symbol: "none",
+                label: { show: false },
+                data: [
+                  {
+                    name: "75 线",
+                    yAxis: 75,
+                    lineStyle: { type: "dashed" as const, width: 1.4, color: "#e5484d" },
+                  },
+                  {
+                    name: "50 线",
+                    yAxis: 50,
+                    lineStyle: { type: "dashed" as const, width: 1.2, color: "#8a93a6" },
+                  },
+                  {
+                    name: "25 线",
+                    yAxis: 25,
+                    lineStyle: { type: "dashed" as const, width: 1.4, color: "#16a36f" },
+                  },
+                  ...psyCrossLines,
+                ],
+              },
+              markArea: {
+                silent: true,
+                label: { show: false },
+                data: [
+                  [
+                    { name: "PSY≤25", yAxis: 0, itemStyle: { color: "rgba(22, 163, 111, 0.07)" } },
+                    { yAxis: 25 },
+                  ] as [
+                    { name: string; yAxis: number; itemStyle: { color: string } },
+                    { yAxis: number },
+                  ],
+                  [
+                    { name: "PSY≥75", yAxis: 75, itemStyle: { color: "rgba(229, 72, 77, 0.07)" } },
+                    { yAxis: 100 },
+                  ] as [
+                    { name: string; yAxis: number; itemStyle: { color: string } },
+                    { yAxis: number },
+                  ],
+                ],
+              },
+            },
+            {
+              name: "PSYMA",
+              type: "line" as const,
+              xAxisIndex: psyAxisIndex,
+              yAxisIndex: psyAxisIndex,
+              showSymbol: false,
+              smooth: true,
+              lineStyle: { width: 1.35, color: "#f59f00" },
+              data: psyMaValues,
+            },
+          ]
+        : []),
     ],
   };
 }
@@ -840,6 +1020,7 @@ interface KlineChartProps {
   series: BarSeries;
   macd?: MacdIndicator | null;
   kdj?: KdjIndicator | null;
+  psy?: PsyIndicator | null;
   boll?: BollIndicator | null;
   bbiBoll?: BbiBollIndicator | null;
   bandOverlay?: BandOverlay;
@@ -851,6 +1032,7 @@ export function KlineChart({
   series,
   macd = null,
   kdj = null,
+  psy = null,
   boll = null,
   bbiBoll = null,
   bandOverlay = "none",
@@ -907,10 +1089,10 @@ export function KlineChart({
       commitZoomWindow(defaultZoom);
     }
     chartRef.current?.setOption(
-      buildKlineOption(series, zoomRef.current, macd, kdj, boll, bbiBoll, bandOverlay),
+      buildKlineOption(series, zoomRef.current, macd, kdj, boll, bbiBoll, bandOverlay, psy),
       true,
     );
-  }, [bandOverlay, bbiBoll, boll, commitZoomWindow, kdj, macd, series]);
+  }, [bandOverlay, bbiBoll, boll, commitZoomWindow, kdj, macd, psy, series]);
 
   const updateZoom = useCallback((nextStart: number, nextEnd: number) => {
     const boundedStart = Math.min(95, Math.max(0, nextStart));
@@ -951,7 +1133,12 @@ export function KlineChart({
       </div>
       <div
         ref={containerRef}
-        className={kdj ? "kline-chart has-kdj" : macd ? "kline-chart has-macd" : "kline-chart"}
+        className={[
+          "kline-chart",
+          macd ? "has-macd" : "",
+          kdj ? "has-kdj" : "",
+          psy ? "has-psy" : "",
+        ].filter(Boolean).join(" ")}
         role="img"
         aria-label={`${series.code} ${series.period} K 线图，共 ${series.items.length} 根`}
       />

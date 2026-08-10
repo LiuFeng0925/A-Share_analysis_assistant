@@ -17,6 +17,8 @@ import type {
   MacdZeroAxisFilter,
   Market,
   MarketSummary as MarketSummaryData,
+  PsyFilter,
+  PsyRecentWindow,
   StockPage,
   StockQuery,
 } from "../api/types";
@@ -74,6 +76,19 @@ const BBIBOLL_PATTERN_OPTIONS: Array<{ value: BbiBollPatternFilter; label: strin
   { value: "downtrend_lower_reclaim", label: "下降趋势收回轨内" },
   { value: "continue_above_upper", label: "连续站上上轨" },
   { value: "continue_below_lower", label: "连续处于下轨外" },
+];
+const PSY_FILTER_OPTIONS: Array<{ value: PsyFilter | ""; label: string }> = [
+  { value: "", label: "全部标签" },
+  { value: "above_75", label: "PSY ≥ 75" },
+  { value: "below_25", label: "PSY ≤ 25" },
+  { value: "cross_up_50", label: "PSY 上穿 50" },
+  { value: "cross_down_50", label: "PSY 下穿 50" },
+];
+const PSY_TIME_OPTIONS: Array<{ value: PsyRecentWindow | ""; label: string }> = [
+  { value: "", label: "时间不限" },
+  { value: "today", label: "今日" },
+  { value: "3d", label: "近 3 日" },
+  { value: "5d", label: "近 5 日" },
 ];
 
 function parseMacdSignalSelection(value: MacdSignalSelection): {
@@ -136,6 +151,15 @@ function isBbiStructure(value: string | null): value is BbiStructureFilter {
     || value === "falling_above" || value === "unclear";
 }
 
+function isPsyFilter(value: string | null): value is PsyFilter {
+  return value === "above_75" || value === "below_25"
+    || value === "cross_up_50" || value === "cross_down_50";
+}
+
+function isPsyRecentWindow(value: string | null): value is PsyRecentWindow {
+  return value === "today" || value === "3d" || value === "5d";
+}
+
 function bollTagsFromParams(params: URLSearchParams) {
   const selected = new Set(params.getAll("boll_tags"));
   return BOLL_TAG_OPTIONS.map((option) => option.value).filter((value) => selected.has(value));
@@ -176,6 +200,8 @@ function stockListParamsFromState({
   macdZeroAxis,
   macdDivergences,
   macdDivergenceRecentWindow,
+  psyFilter,
+  psyRecentWindow,
   bollTags,
   bollPosition,
   bollRecentWindow,
@@ -192,6 +218,8 @@ function stockListParamsFromState({
   macdZeroAxis: MacdZeroAxisFilter | "";
   macdDivergences: MacdDivergenceFilter[];
   macdDivergenceRecentWindow: MacdDivergenceRecentWindow | "";
+  psyFilter: PsyFilter | "";
+  psyRecentWindow: PsyRecentWindow | "";
   bollTags: BollFilterTag[];
   bollPosition: BandPositionFilter | "";
   bollRecentWindow: BandRecentWindow | "";
@@ -213,6 +241,8 @@ function stockListParamsFromState({
   if (macdDivergenceRecentWindow) {
     params.set("macd_divergence_recent_window", macdDivergenceRecentWindow);
   }
+  if (psyFilter) params.set("psy_filter", psyFilter);
+  if (psyRecentWindow) params.set("psy_recent_window", psyRecentWindow);
   bollTags.forEach((value) => params.append("boll_tags", value));
   if (bollPosition) params.set("boll_position", bollPosition);
   if (bollRecentWindow) params.set("boll_recent_window", bollRecentWindow);
@@ -250,6 +280,8 @@ export function StockListPage() {
   const initialSortOrder = searchParams.get("sort_order");
   const initialMacdZeroAxis = searchParams.get("macd_zero_axis");
   const initialMacdDivergenceRecentWindow = searchParams.get("macd_divergence_recent_window");
+  const initialPsyFilter = searchParams.get("psy_filter");
+  const initialPsyRecentWindow = searchParams.get("psy_recent_window");
   const initialBollPosition = searchParams.get("boll_position");
   const initialBollRecentWindow = searchParams.get("boll_recent_window");
   const initialBbiBollStructure = searchParams.get("bbiboll_structure");
@@ -278,6 +310,12 @@ export function StockListPage() {
   const [kdjSignal, setKdjSignal] = useState<KdjSignalFilter | "">("");
   const [kdjSignalZone, setKdjSignalZone] = useState<KdjSignalZoneFilter | "">("");
   const [kdjRecentWindow, setKdjRecentWindow] = useState<KdjRecentWindow | "">("");
+  const [psyFilter, setPsyFilter] = useState<PsyFilter | "">(
+    isPsyFilter(initialPsyFilter) ? initialPsyFilter : "",
+  );
+  const [psyRecentWindow, setPsyRecentWindow] = useState<PsyRecentWindow | "">(
+    isPsyRecentWindow(initialPsyRecentWindow) ? initialPsyRecentWindow : "",
+  );
   const [indicatorPanelOpen, setIndicatorPanelOpen] = useState(false);
   const [bollTags, setBollTags] = useState<BollFilterTag[]>(() => bollTagsFromParams(searchParams));
   const [bollPosition, setBollPosition] = useState<BandPositionFilter | "">(
@@ -353,6 +391,8 @@ export function StockListPage() {
       macdZeroAxis,
       macdDivergences,
       macdDivergenceRecentWindow,
+      psyFilter,
+      psyRecentWindow,
       bollTags,
       bollPosition,
       bollRecentWindow,
@@ -368,6 +408,8 @@ export function StockListPage() {
     macdDivergenceRecentWindow,
     macdSignalSelection,
     macdZeroAxis,
+    psyFilter,
+    psyRecentWindow,
     bbibollPatterns,
     bbibollRecentWindow,
     bbibollStructure,
@@ -410,6 +452,8 @@ export function StockListPage() {
           kdjSignal: kdjSignal || undefined,
           kdjSignalZone: kdjSignalZone || undefined,
           kdjRecentWindow: kdjRecentWindow || undefined,
+          psyFilter: psyFilter || undefined,
+          psyRecentWindow: psyRecentWindow || undefined,
           macdDivergences: macdDivergences.length > 0 ? macdDivergences : undefined,
           macdDivergenceRecentWindow: macdDivergenceRecentWindow || undefined,
           bollTags: bollTags.length > 0 ? bollTags : undefined,
@@ -446,6 +490,8 @@ export function StockListPage() {
     macdZeroAxis,
     market,
     page,
+    psyFilter,
+    psyRecentWindow,
     query,
     sortBy,
     sortOrder,
@@ -490,6 +536,8 @@ export function StockListPage() {
     || kdjSignal !== ""
     || kdjSignalZone !== ""
     || kdjRecentWindow !== ""
+    || psyFilter !== ""
+    || psyRecentWindow !== ""
     || bollTags.length > 0
     || bollPosition !== ""
     || bollRecentWindow !== ""
@@ -503,6 +551,8 @@ export function StockListPage() {
     + Number(kdjSignal !== "")
     + Number(kdjSignalZone !== "")
     + Number(kdjRecentWindow !== "")
+    + Number(psyFilter !== "")
+    + Number(psyRecentWindow !== "")
     + bollTags.length
     + Number(bollPosition !== "")
     + Number(bollRecentWindow !== "")
@@ -608,6 +658,8 @@ export function StockListPage() {
                     setKdjSignal("");
                     setKdjSignalZone("");
                     setKdjRecentWindow("");
+                    setPsyFilter("");
+                    setPsyRecentWindow("");
                     setMacdDivergences([]);
                     setMacdDivergenceRecentWindow("");
                     setBollTags([]);
@@ -688,6 +740,26 @@ export function StockListPage() {
                   <label className="indicator-filter"><span>出现时间</span>
                     <select aria-label="KDJ 出现时间" value={kdjRecentWindow} onChange={(event) => { setKdjRecentWindow(event.target.value as KdjRecentWindow | ""); setPage(1); }}>
                       <option value="">时间不限</option><option value="today">今日</option><option value="3d">近 3 日</option><option value="5d">近 5 日</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div className="indicator-filter-group is-psy" role="group" aria-label="PSY 筛选">
+                <div className="indicator-filter-group-title"><strong>PSY</strong><span>情绪温度</span></div>
+                <div className="indicator-filter-controls">
+                  <label className="indicator-filter"><span className="sr-only">日 K PSY 标签</span>
+                    <select aria-label="日 K PSY 标签" value={psyFilter} onChange={(event) => { setPsyFilter(event.target.value as PsyFilter | ""); setPage(1); }}>
+                      {PSY_FILTER_OPTIONS.map((option) => (
+                        <option key={option.value || "all"} value={option.value}>{option.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="indicator-filter"><span>出现时间</span>
+                    <select aria-label="PSY 出现时间" value={psyRecentWindow} onChange={(event) => { setPsyRecentWindow(event.target.value as PsyRecentWindow | ""); setPage(1); }}>
+                      {PSY_TIME_OPTIONS.map((option) => (
+                        <option key={option.value || "all"} value={option.value}>{option.label}</option>
+                      ))}
                     </select>
                   </label>
                 </div>

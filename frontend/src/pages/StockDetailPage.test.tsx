@@ -8,6 +8,7 @@ import {
   dailyBarsFixture,
   kdjIndicatorFixture,
   macdIndicatorFixture,
+  psyIndicatorFixture,
   stockDetailFixture,
   summaryFixture,
   todayBarsFixture,
@@ -23,6 +24,7 @@ vi.mock("../api/client", () => ({
     getStocks: vi.fn(),
     getMacdIndicator: vi.fn(),
     getKdjIndicator: vi.fn(),
+    getPsyIndicator: vi.fn(),
     getBollIndicator: vi.fn(),
     getBbiBollIndicator: vi.fn(),
   },
@@ -33,6 +35,7 @@ vi.mock("../components/KlineChart", () => ({
     series,
     macd,
     kdj,
+    psy,
     boll,
     bbiBoll,
     bandOverlay,
@@ -40,6 +43,7 @@ vi.mock("../components/KlineChart", () => ({
     series: typeof dailyBarsFixture;
     macd?: typeof macdIndicatorFixture | null;
     kdj?: typeof kdjIndicatorFixture | null;
+    psy?: typeof psyIndicatorFixture | null;
     boll?: typeof bollIndicatorFixture | null;
     bbiBoll?: typeof bbiBollIndicatorFixture | null;
     bandOverlay?: "boll" | "bbiboll" | "none";
@@ -48,7 +52,7 @@ vi.mock("../components/KlineChart", () => ({
       data-testid="kline-chart"
       data-macd-divergence-count={macd?.divergences.length ?? 0}
     >
-      {series.period}:{series.items.length}:{macd?.summary.recent_signal_label ?? "无 MACD"}:{kdj?.summary.recent_signal_label ?? "无 KDJ"}:{bandOverlay}:{boll?.summary.position ?? "无 BOLL"}:{bbiBoll?.summary.structure ?? "无 BBIBOLL"}
+      {series.period}:{series.items.length}:{macd?.summary.recent_signal_label ?? "无 MACD"}:{kdj?.summary.recent_signal_label ?? "无 KDJ"}:{psy?.summary.recent_signal_label ?? "无 PSY"}:{bandOverlay}:{boll?.summary.position ?? "无 BOLL"}:{bbiBoll?.summary.structure ?? "无 BBIBOLL"}
     </div>
   ),
 }));
@@ -66,6 +70,7 @@ beforeEach(() => {
   });
   vi.mocked(marketApi.getMacdIndicator).mockReset().mockResolvedValue(macdIndicatorFixture);
   vi.mocked(marketApi.getKdjIndicator).mockReset().mockResolvedValue(kdjIndicatorFixture);
+  vi.mocked(marketApi.getPsyIndicator).mockReset().mockResolvedValue(psyIndicatorFixture);
   vi.mocked(marketApi.getBollIndicator).mockReset().mockResolvedValue(bollIndicatorFixture);
   vi.mocked(marketApi.getBbiBollIndicator).mockReset().mockResolvedValue(bbiBollIndicatorFixture);
 });
@@ -290,6 +295,24 @@ test("详情页用紧凑交互样式展示 KDJ 标签和信号时间", async () 
   );
 });
 
+test("详情页右侧展示 PSY 四类标签的数值口径", async () => {
+  renderDetail();
+
+  expect(await screen.findByText("PSY 指标 · 日K")).toBeInTheDocument();
+  const region = screen.getByLabelText("PSY 标签");
+  expect(within(region).getByText("PSY ≥ 75 短期偏热")).toBeInTheDocument();
+  expect(within(region).getByText("PSY ≥ 75 短期偏热")).toHaveClass("is-death");
+  expect(region).not.toHaveTextContent("PSY 上穿 50 情绪转强");
+  expect(region).not.toHaveTextContent("高位");
+  expect(region).not.toHaveTextContent("低位");
+  expect(marketApi.getPsyIndicator).toHaveBeenCalledWith(
+    "SH",
+    "600519",
+    "1d",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
 test("KDJ 近期中位交叉隐藏中位但保留当前状态", async () => {
   vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({
     ...kdjIndicatorFixture,
@@ -401,7 +424,7 @@ test("KDJ 没有交叉时不会误显示为已确认信号", async () => {
   expect(screen.queryByText("已确认")).not.toBeInTheDocument();
 });
 
-test("切换到 30 分钟会同步请求 K 线、MACD 与 KDJ", async () => {
+test("切换到 30 分钟会同步请求 K 线、MACD、KDJ 与 PSY", async () => {
   vi.mocked(marketApi.getBars).mockResolvedValueOnce(dailyBarsFixture).mockResolvedValueOnce({
     ...dailyBarsFixture,
     period: "30m",
@@ -412,6 +435,9 @@ test("切换到 30 分钟会同步请求 K 线、MACD 与 KDJ", async () => {
   vi.mocked(marketApi.getKdjIndicator)
     .mockResolvedValueOnce(kdjIndicatorFixture)
     .mockResolvedValueOnce({ ...kdjIndicatorFixture, period: "30m" });
+  vi.mocked(marketApi.getPsyIndicator)
+    .mockResolvedValueOnce(psyIndicatorFixture)
+    .mockResolvedValueOnce({ ...psyIndicatorFixture, period: "30m" });
   renderDetail();
 
   fireEvent.click(await screen.findByRole("button", { name: "30分" }));
@@ -423,15 +449,23 @@ test("切换到 30 分钟会同步请求 K 线、MACD 与 KDJ", async () => {
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   ));
   expect(await screen.findByText("KDJ 指标 · 30分")).toBeInTheDocument();
+  expect(await screen.findByText("PSY 指标 · 30分")).toBeInTheDocument();
+  expect(marketApi.getPsyIndicator).toHaveBeenLastCalledWith(
+    "SH",
+    "600519",
+    "30m",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("30m");
 });
 
-test("30 分钟在开市时每 60 秒静默刷新 K 线和四类指标", async () => {
+test("30 分钟在开市时每 60 秒静默刷新 K 线和五类指标", async () => {
   vi.useFakeTimers();
   vi.mocked(marketApi.getSummary).mockResolvedValue({ ...summaryFixture, market_status: "open" });
   vi.mocked(marketApi.getBars).mockResolvedValue({ ...dailyBarsFixture, period: "30m" });
   vi.mocked(marketApi.getMacdIndicator).mockResolvedValue({ ...macdIndicatorFixture, period: "30m" });
   vi.mocked(marketApi.getKdjIndicator).mockResolvedValue({ ...kdjIndicatorFixture, period: "30m" });
+  vi.mocked(marketApi.getPsyIndicator).mockResolvedValue({ ...psyIndicatorFixture, period: "30m" });
   vi.mocked(marketApi.getBollIndicator).mockResolvedValue({ ...bollIndicatorFixture, period: "30m" });
   vi.mocked(marketApi.getBbiBollIndicator).mockResolvedValue({ ...bbiBollIndicatorFixture, period: "30m" });
   renderDetail();
@@ -441,6 +475,7 @@ test("30 分钟在开市时每 60 秒静默刷新 K 线和四类指标", async (
   const barsBefore = vi.mocked(marketApi.getBars).mock.calls.length;
   const macdBefore = vi.mocked(marketApi.getMacdIndicator).mock.calls.length;
   const kdjBefore = vi.mocked(marketApi.getKdjIndicator).mock.calls.length;
+  const psyBefore = vi.mocked(marketApi.getPsyIndicator).mock.calls.length;
   const bollBefore = vi.mocked(marketApi.getBollIndicator).mock.calls.length;
   const bbiBollBefore = vi.mocked(marketApi.getBbiBollIndicator).mock.calls.length;
   await act(async () => vi.advanceTimersByTimeAsync(60_000));
@@ -448,6 +483,7 @@ test("30 分钟在开市时每 60 秒静默刷新 K 线和四类指标", async (
   expect(marketApi.getBars).toHaveBeenCalledTimes(barsBefore + 1);
   expect(marketApi.getMacdIndicator).toHaveBeenCalledTimes(macdBefore + 1);
   expect(marketApi.getKdjIndicator).toHaveBeenCalledTimes(kdjBefore + 1);
+  expect(marketApi.getPsyIndicator).toHaveBeenCalledTimes(psyBefore + 1);
   expect(marketApi.getBollIndicator).toHaveBeenCalledTimes(bollBefore + 1);
   expect(marketApi.getBbiBollIndicator).toHaveBeenCalledTimes(bbiBollBefore + 1);
   expect(screen.queryByText("正在计算 KDJ…")).not.toBeInTheDocument();

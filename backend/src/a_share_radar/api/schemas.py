@@ -58,6 +58,13 @@ class StockQuoteResponse(AttributeModel):
     kdj_signal_zone: str | None = None
     kdj_current_zone: str | None = None
     kdj_quality: str | None = None
+    psy_value: float | None = None
+    psy_zone: str | None = None
+    psy_signal_type: str | None = None
+    psy_signal_time: AwareDatetime | None = None
+    psy_recent_signal_days: int | None = None
+    psy_signal_label: str | None = None
+    psy_quality: str | None = None
     macd_divergence_labels: list[MacdDivergenceLabel] = Field(default_factory=list)
     boll_position: str | None = None
     boll_volatility: str | None = None
@@ -202,6 +209,41 @@ class KdjIndicatorResponse(AttributeModel):
     period: str
     summary: KdjSummaryResponse
     items: list[KdjPointResponse]
+
+
+class PsyPointResponse(AttributeModel):
+    bar_time: AwareDatetime
+    value: float | None
+    ma_value: float | None
+    zone: str
+    signal_type: str
+    ma_signal_type: str
+    is_intraday: bool
+    quality: str
+
+
+class PsySummaryResponse(AttributeModel):
+    calculated_at: AwareDatetime
+    market_time: AwareDatetime | None
+    value: float | None
+    ma_value: float | None
+    zone: str
+    signal_type: str
+    ma_signal_type: str
+    signal_time: AwareDatetime | None
+    recent_signal_days: int | None
+    recent_signal_label: str
+    status: str
+    is_intraday: bool
+    quality: str
+
+
+class PsyIndicatorResponse(AttributeModel):
+    market: Market
+    code: str
+    period: str
+    summary: PsySummaryResponse
+    items: list[PsyPointResponse]
 
 
 class BandPointResponse(AttributeModel):

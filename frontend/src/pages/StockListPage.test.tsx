@@ -116,7 +116,7 @@ test("支持市场筛选、排序和分页", async () => {
   );
 });
 
-test("四类指标筛选收进一个可展开面板，已有 MACD 控件保持不变", async () => {
+test("多类指标筛选收进一个可展开面板，已有 MACD 控件保持不变", async () => {
   render(
     <MemoryRouter>
       <StockListPage />
@@ -131,6 +131,7 @@ test("四类指标筛选收进一个可展开面板，已有 MACD 控件保持�
   expect(trigger).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByRole("group", { name: "MACD 筛选" })).toBeInTheDocument();
   expect(screen.getByRole("group", { name: "KDJ 筛选" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "PSY 筛选" })).toBeInTheDocument();
   expect(screen.getByRole("group", { name: "BOLL 筛选" })).toBeInTheDocument();
   expect(screen.getByRole("group", { name: "BBIBOLL 筛选" })).toBeInTheDocument();
   expect(screen.queryByText("日 K MACD 雷达")).not.toBeInTheDocument();
@@ -159,6 +160,47 @@ test("四类指标筛选收进一个可展开面板，已有 MACD 控件保持�
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     ),
   );
+});
+
+test("支持日 K PSY 状态、穿越 50 和最近出现时间筛选", async () => {
+  render(
+    <MemoryRouter>
+      <StockListPage />
+    </MemoryRouter>,
+  );
+
+  await screen.findByRole("row", { name: /贵州茅台/ });
+  openIndicatorFilters();
+  expect(screen.getByRole("group", { name: "PSY 筛选" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "PSY ≥ 75" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "PSY ≤ 25" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "PSY 上穿 50" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "PSY 下穿 50" })).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("日 K PSY 标签"), {
+    target: { value: "cross_up_50" },
+  });
+  fireEvent.change(screen.getByLabelText("PSY 出现时间"), {
+    target: { value: "3d" },
+  });
+
+  await waitFor(() => expect(marketApi.getStocks).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      psyFilter: "cross_up_50",
+      psyRecentWindow: "3d",
+      page: 1,
+    }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  ));
+
+  fireEvent.click(screen.getByRole("button", { name: "清空指标" }));
+  await waitFor(() => expect(marketApi.getStocks).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      psyFilter: undefined,
+      psyRecentWindow: undefined,
+    }),
+    expect.anything(),
+  ));
 });
 
 test("支持日 K KDJ 信号、交叉区域和最近出现时间组合筛选", async () => {

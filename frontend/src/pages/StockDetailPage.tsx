@@ -12,6 +12,7 @@ import type {
   MacdIndicator,
   Market,
   MarketSummary,
+  PsyIndicator,
   QualityStatus,
   StockQuote,
 } from "../api/types";
@@ -186,6 +187,38 @@ function kdjQualityLabel(value: KdjIndicator["summary"]["quality"] | undefined) 
     error: "计算异常",
   } as const;
   return value ? labels[value] : "等待计算";
+}
+
+function psyQualityLabel(value: PsyIndicator["summary"]["quality"] | undefined) {
+  const labels = {
+    ok: "计算正常",
+    partial: "盘中动态",
+    insufficient: "数据不足",
+    error: "计算异常",
+  } as const;
+  return value ? labels[value] : "等待计算";
+}
+
+function psyZoneLabel(value: PsyIndicator["summary"]["zone"] | undefined) {
+  if (value === "above_75") return "PSY ≥ 75 短期偏热";
+  if (value === "below_25") return "PSY ≤ 25 短期偏冷";
+  return null;
+}
+
+function psySignalLabel(value: PsyIndicator["summary"]["signal_type"] | undefined) {
+  if (value === "above_75") return "PSY ≥ 75 短期偏热";
+  if (value === "below_25") return "PSY ≤ 25 短期偏冷";
+  if (value === "cross_up_50") return "PSY 上穿 50 情绪转强";
+  if (value === "cross_down_50") return "PSY 下穿 50 情绪转弱";
+  return null;
+}
+
+function psySignalTone(value: PsyIndicator["summary"]["signal_type"] | undefined) {
+  if (value === "above_75") return "is-death";
+  if (value === "below_25") return "is-golden";
+  if (value === "cross_up_50") return "is-golden";
+  if (value === "cross_down_50") return "is-death";
+  return "is-muted";
 }
 
 function bandPositionLabel(value: BollIndicator["summary"]["position"] | undefined) {
@@ -459,6 +492,7 @@ export function StockDetailPage() {
   const [bars, setBars] = useState<BarSeries | null>(null);
   const [macd, setMacd] = useState<MacdIndicator | null>(null);
   const [kdj, setKdj] = useState<KdjIndicator | null>(null);
+  const [psy, setPsy] = useState<PsyIndicator | null>(null);
   const [boll, setBoll] = useState<BollIndicator | null>(null);
   const [bbiBoll, setBbiBoll] = useState<BbiBollIndicator | null>(null);
   const [bandOverlay, setBandOverlay] = useState<BandOverlay>(initialBandOverlay);
@@ -466,6 +500,7 @@ export function StockDetailPage() {
   const [stockLoading, setStockLoading] = useState(Boolean(market && code));
   const [macdLoading, setMacdLoading] = useState(Boolean(market && code));
   const [kdjLoading, setKdjLoading] = useState(Boolean(market && code));
+  const [psyLoading, setPsyLoading] = useState(Boolean(market && code));
   const [bollLoading, setBollLoading] = useState(Boolean(market && code));
   const [bbiBollLoading, setBbiBollLoading] = useState(Boolean(market && code));
   const [barsLoadingKey, setBarsLoadingKey] = useState<string | null>(null);
@@ -473,6 +508,7 @@ export function StockDetailPage() {
   const [stockError, setStockError] = useState<string | null>(null);
   const [macdError, setMacdError] = useState<string | null>(null);
   const [kdjError, setKdjError] = useState<string | null>(null);
+  const [psyError, setPsyError] = useState<string | null>(null);
   const [bollError, setBollError] = useState<string | null>(null);
   const [bbiBollError, setBbiBollError] = useState<string | null>(null);
   const [barsError, setBarsError] = useState<{ key: string; message: string } | null>(null);
@@ -481,6 +517,7 @@ export function StockDetailPage() {
   const barsRequestSequence = useRef(0);
   const macdRequestSequence = useRef(0);
   const kdjRequestSequence = useRef(0);
+  const psyRequestSequence = useRef(0);
   const bollRequestSequence = useRef(0);
   const bbiBollRequestSequence = useRef(0);
   const summaryRequestSequence = useRef(0);
@@ -488,6 +525,7 @@ export function StockDetailPage() {
   const loadedBarsKeyRef = useRef<string | null>(null);
   const barsCacheRef = useRef(new Map<string, BarSeries>());
   const macdCacheRef = useRef(new Map<string, MacdIndicator>());
+  const psyCacheRef = useRef(new Map<string, PsyIndicator>());
   const bollCacheRef = useRef(new Map<string, BollIndicator>());
   const bbiBollCacheRef = useRef(new Map<string, BbiBollIndicator>());
   const activeBarsRequestKeyRef = useRef<string | null>(null);
@@ -506,6 +544,7 @@ export function StockDetailPage() {
       barsRequestSequence.current += 1;
       macdRequestSequence.current += 1;
       kdjRequestSequence.current += 1;
+      psyRequestSequence.current += 1;
       bollRequestSequence.current += 1;
       bbiBollRequestSequence.current += 1;
     };
@@ -611,6 +650,31 @@ export function StockDetailPage() {
       if (mounted.current && sequence === kdjRequestSequence.current) {
         setKdjLoading(false);
       }
+    }
+  }, [code, market, selectedPeriod]);
+
+  const loadPsy = useCallback(async (signal?: AbortSignal, silent = false) => {
+    if (!market || !code) return;
+    const key = macdKey(market, code, selectedPeriod.period);
+    const cached = psyCacheRef.current.get(key);
+    const sequence = ++psyRequestSequence.current;
+    setPsyLoading(true);
+    setPsyError(null);
+    setPsy(cached ?? null);
+    try {
+      const next = await marketApi.getPsyIndicator(market, code, selectedPeriod.period, { signal });
+      if (mounted.current && sequence === psyRequestSequence.current) {
+        psyCacheRef.current.set(key, next);
+        setPsy(next);
+      }
+    } catch (error) {
+      if (mounted.current && sequence === psyRequestSequence.current) {
+        if (isAbortError(error)) return;
+        const prefix = silent ? "PSY 刷新失败" : "PSY 加载失败";
+        setPsyError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
+      }
+    } finally {
+      if (mounted.current && sequence === psyRequestSequence.current) setPsyLoading(false);
     }
   }, [code, market, selectedPeriod]);
 
@@ -741,6 +805,12 @@ export function StockDetailPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    void loadPsy(controller.signal);
+    return () => controller.abort();
+  }, [loadPsy]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     void loadBoll(controller.signal);
     void loadBbiBoll(controller.signal);
     return () => controller.abort();
@@ -769,6 +839,7 @@ export function StockDetailPage() {
           loadBars(signal),
           loadMacd(signal, true),
           loadKdj(signal, true),
+          loadPsy(signal, true),
           loadBoll(signal, true),
           loadBbiBoll(signal, true),
         ]);
@@ -783,7 +854,7 @@ export function StockDetailPage() {
         });
       }
     }
-  }, [loadBars, loadBbiBoll, loadBoll, loadKdj, loadMacd, loadStock]);
+  }, [loadBars, loadBbiBoll, loadBoll, loadKdj, loadMacd, loadPsy, loadStock]);
 
   usePolling(pollIndicators, 60_000, {
     enabled: autoRefreshEnabled,
@@ -830,6 +901,9 @@ export function StockDetailPage() {
   const matchingKdj = kdj?.period === selectedPeriod.period ? kdj : null;
   const chartKdj = visibleBars && matchingKdj?.period === visibleBars.period ? matchingKdj : null;
   const kdjSummary = matchingKdj?.summary;
+  const matchingPsy = psy?.period === selectedPeriod.period ? psy : null;
+  const chartPsy = visibleBars && matchingPsy?.period === visibleBars.period ? matchingPsy : null;
+  const psySummary = matchingPsy?.summary;
   const matchingBoll = boll?.period === selectedPeriod.period ? boll : null;
   const chartBoll = visibleBars && matchingBoll?.period === visibleBars.period ? matchingBoll : null;
   const bollSummary = matchingBoll?.summary;
@@ -840,6 +914,8 @@ export function StockDetailPage() {
     && isRecentIndicatorEvent(macdSummary?.recent_signal_days);
   const kdjSignalIsRecent = kdjSummary?.signal_type !== "none"
     && isRecentIndicatorEvent(kdjSummary?.recent_signal_days);
+  const psySignalIsRecent = psySummary?.signal_type !== "none"
+    && isRecentIndicatorEvent(psySummary?.recent_signal_days);
   const bollRecentTags = latestDistinctBandTags(
     (matchingBoll?.tags ?? []).filter((tag) => isRecentIndicatorEvent(tag.recent_days)),
   );
@@ -858,6 +934,7 @@ export function StockDetailPage() {
   );
   const extremeJLabel = kdjExtremeJLabel(kdjSummary?.j_value);
   const kdjZone = kdjZoneLabel(kdjSummary?.current_zone);
+  const psySignal = psySignalIsRecent ? psySignalLabel(psySummary?.signal_type) : null;
   const keyInsight = keyInsightFor(selectedPeriod, macdSummary, kdjSummary);
   const kdjSignalZone = kdjSignalIsRecent
     ? kdjSignalZoneLabel(kdjSummary?.signal_zone)
@@ -943,10 +1020,11 @@ export function StockDetailPage() {
                 key={option.label}
                 aria-pressed={selectedPeriod.label === option.label}
                 onClick={() => {
-                  setBarsRefreshError(null);
-                  setMacdError(null);
-                  setKdjError(null);
-                  setBollError(null);
+	                  setBarsRefreshError(null);
+	                  setMacdError(null);
+	                  setKdjError(null);
+	                  setPsyError(null);
+	                  setBollError(null);
                   setBbiBollError(null);
                   setSelectedPeriod(option);
                 }}
@@ -1008,8 +1086,9 @@ export function StockDetailPage() {
             <KlineChart
               series={visibleBars}
               macd={chartMacd}
-              kdj={chartKdj}
-              boll={chartBoll}
+	              kdj={chartKdj}
+	              psy={chartPsy}
+	              boll={chartBoll}
               bbiBoll={chartBbiBoll}
               bandOverlay={bandOverlay}
             />
@@ -1076,10 +1155,10 @@ export function StockDetailPage() {
             <div className="indicator-state">暂无 MACD 指标</div>
           )}
         </article>
-        <article className="indicator-card kdj-card">
-          <header>
-            <div>
-              <h2>KDJ 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+	        <article className="indicator-card kdj-card">
+	          <header>
+	            <div>
+	              <h2>KDJ 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${kdjSummary?.quality ?? "pending"}`}>
               {kdjQualityLabel(kdjSummary?.quality)}
@@ -1122,10 +1201,44 @@ export function StockDetailPage() {
               {kdjError && <span className="indicator-refresh-note" role="alert">{kdjError}</span>}
             </>
           ) : (
-            <div className="indicator-state">暂无 KDJ 指标</div>
-          )}
-        </article>
-        <article className="indicator-card boll-card">
+	            <div className="indicator-state">暂无 KDJ 指标</div>
+	          )}
+	        </article>
+	        <article className="indicator-card psy-card">
+	          <header>
+	            <div>
+	              <h2>PSY 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+	            </div>
+	            <strong className={`indicator-quality ${psySummary?.quality ?? "pending"}`}>
+	              {psyQualityLabel(psySummary?.quality)}
+	            </strong>
+	          </header>
+
+	          {psyLoading && !matchingPsy ? (
+	            <div className="indicator-state" role="status">正在计算 PSY…</div>
+	          ) : psyError && !matchingPsy ? (
+	            <div className="indicator-state is-error" role="alert">{psyError}</div>
+	          ) : psySummary ? (
+	            <>
+	              <section className="indicator-result-group" aria-label="PSY 标签">
+	                <span>PSY 标签</span>
+	                <div className="indicator-result-tags">
+	                  <strong
+	                    className={`indicator-tag ${psySignal
+	                      ? psySignalTone(psySummary.signal_type)
+	                      : "is-muted"}`}
+	                  >
+	                    {psySignal ?? "近 5 日暂无穿越 50"}
+	                  </strong>
+	                </div>
+	              </section>
+	              {psyError && <span className="indicator-refresh-note" role="alert">{psyError}</span>}
+	            </>
+	          ) : (
+	            <div className="indicator-state">暂无 PSY 指标</div>
+	          )}
+	        </article>
+	        <article className="indicator-card boll-card">
           <header>
             <div>
               <h2>BOLL 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>

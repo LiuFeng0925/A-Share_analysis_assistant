@@ -8,6 +8,7 @@ import type {
   MacdIndicator,
   Market,
   MarketSummary,
+  PsyIndicator,
   StockPage,
   StockQuery,
   StockQuote,
@@ -76,6 +77,8 @@ export const marketApi = {
     if (params.kdjSignal) query.set("kdj_signal", params.kdjSignal);
     if (params.kdjSignalZone) query.set("kdj_signal_zone", params.kdjSignalZone);
     if (params.kdjRecentWindow) query.set("kdj_recent_window", params.kdjRecentWindow);
+    if (params.psyFilter) query.set("psy_filter", params.psyFilter);
+    if (params.psyRecentWindow) query.set("psy_recent_window", params.psyRecentWindow);
     params.macdDivergences?.forEach((value) => query.append("macd_divergences", value));
     if (params.macdDivergenceCross) {
       query.set("macd_divergence_cross", params.macdDivergenceCross);
@@ -124,6 +127,16 @@ export const marketApi = {
   ) =>
     request<KdjIndicator>(
       `/api/stocks/${market}/${encodeURIComponent(code)}/indicators/kdj?period=${period}`,
+      options,
+    ),
+  getPsyIndicator: (
+    market: Market,
+    code: string,
+    period: BarPeriod = "1d",
+    options?: RequestOptions,
+  ) =>
+    request<PsyIndicator>(
+      `/api/stocks/${market}/${encodeURIComponent(code)}/indicators/psy?period=${period}`,
       options,
     ),
   getBollIndicator: (

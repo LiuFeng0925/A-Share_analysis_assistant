@@ -169,6 +169,27 @@ test("股票列表请求会重复携带 BOLL 与 BBIBOLL 分组筛选参数", as
   );
 });
 
+test("股票列表请求会携带 PSY 筛选参数", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify({ items: [], total: 0, page: 1, page_size: 50 })),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  await marketApi.getStocks({
+    page: 1,
+    pageSize: 50,
+    sortBy: "code",
+    sortOrder: "asc",
+    psyFilter: "cross_up_50",
+    psyRecentWindow: "3d",
+  });
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining("psy_filter=cross_up_50&psy_recent_window=3d"),
+    expect.any(Object),
+  );
+});
+
 test("MACD 指标接口携带指定 K 线周期", async () => {
   const fetchMock = vi.fn().mockResolvedValue(
     new Response(JSON.stringify({ market: "SH", code: "600519", period: "1d", items: [] })),
@@ -213,6 +234,20 @@ test("BOLL 与 BBIBOLL 指标接口分别携带指定周期", async () => {
   );
   expect(fetchMock).toHaveBeenCalledWith(
     "/api/stocks/SH/600519/indicators/bbiboll?period=60m",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
+test("PSY 指标接口携带指定周期", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify({ market: "SH", code: "600519", period: "60m", items: [] })),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  await marketApi.getPsyIndicator("SH", "600519", "60m");
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/stocks/SH/600519/indicators/psy?period=60m",
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
 });

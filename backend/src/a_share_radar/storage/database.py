@@ -189,6 +189,41 @@ CREATE TABLE IF NOT EXISTS indicator_kdj_series (
   PRIMARY KEY (market, code, period, bar_time)
 );
 
+CREATE TABLE IF NOT EXISTS indicator_psy_latest (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  calculated_at TIMESTAMPTZ NOT NULL,
+  market_time TIMESTAMPTZ,
+  value DOUBLE,
+  ma_value DOUBLE,
+  zone VARCHAR NOT NULL,
+  signal_type VARCHAR NOT NULL,
+  ma_signal_type VARCHAR NOT NULL,
+  signal_time TIMESTAMPTZ,
+  recent_signal_days INTEGER,
+  recent_signal_label VARCHAR NOT NULL,
+  status VARCHAR NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period)
+);
+
+CREATE TABLE IF NOT EXISTS indicator_psy_series (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  bar_time TIMESTAMPTZ NOT NULL,
+  value DOUBLE,
+  ma_value DOUBLE,
+  zone VARCHAR NOT NULL,
+  signal_type VARCHAR NOT NULL,
+  ma_signal_type VARCHAR NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period, bar_time)
+);
+
 CREATE TABLE IF NOT EXISTS indicator_boll_latest (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
@@ -375,6 +410,20 @@ MIGRATION_SQL = (
     "ALTER TABLE indicator_macd_divergence ALTER COLUMN updated_at SET NOT NULL",
     "ALTER TABLE indicator_macd_divergence ALTER COLUMN calculated_at SET NOT NULL",
     "ALTER TABLE indicator_macd_divergence ALTER COLUMN quality SET NOT NULL",
+    "ALTER TABLE indicator_psy_latest ADD COLUMN IF NOT EXISTS ma_value DOUBLE",
+    "ALTER TABLE indicator_psy_latest ADD COLUMN IF NOT EXISTS ma_signal_type VARCHAR",
+    (
+        "UPDATE indicator_psy_latest SET ma_signal_type = 'none' "
+        "WHERE ma_signal_type IS NULL"
+    ),
+    "ALTER TABLE indicator_psy_latest ALTER COLUMN ma_signal_type SET NOT NULL",
+    "ALTER TABLE indicator_psy_series ADD COLUMN IF NOT EXISTS ma_value DOUBLE",
+    "ALTER TABLE indicator_psy_series ADD COLUMN IF NOT EXISTS ma_signal_type VARCHAR",
+    (
+        "UPDATE indicator_psy_series SET ma_signal_type = 'none' "
+        "WHERE ma_signal_type IS NULL"
+    ),
+    "ALTER TABLE indicator_psy_series ALTER COLUMN ma_signal_type SET NOT NULL",
     (
         "CREATE INDEX IF NOT EXISTS indicator_macd_divergence_filter "
         "ON indicator_macd_divergence "

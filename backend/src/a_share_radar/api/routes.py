@@ -14,6 +14,7 @@ from a_share_radar.api.schemas import (
     KdjIndicatorResponse,
     MacdIndicatorResponse,
     MarketSummaryResponse,
+    PsyIndicatorResponse,
     StockPageResponse,
     StockQuoteResponse,
 )
@@ -42,6 +43,8 @@ MacdRecentWindowQuery = Literal["today", "3d", "5d"]
 KdjSignalQuery = Literal["golden_cross", "death_cross"]
 KdjSignalZoneQuery = Literal["low", "middle", "high"]
 KdjRecentWindowQuery = Literal["today", "3d", "5d"]
+PsyFilterQuery = Literal["above_75", "below_25", "cross_up_50", "cross_down_50"]
+PsyRecentWindowQuery = Literal["today", "3d", "5d"]
 BandRecentWindowQuery = Literal["today", "3d", "5d"]
 BandPositionQuery = Literal[
     "above_upper", "middle_to_upper", "lower_to_middle", "below_lower"
@@ -115,6 +118,8 @@ def stock_list(
     kdj_signal: KdjSignalQuery | None = None,
     kdj_signal_zone: KdjSignalZoneQuery | None = None,
     kdj_recent_window: KdjRecentWindowQuery | None = None,
+    psy_filter: PsyFilterQuery | None = None,
+    psy_recent_window: PsyRecentWindowQuery | None = None,
     macd_divergences: Annotated[list[MacdDivergenceQuery] | None, Query()] = None,
     macd_divergence_cross: MacdDivergenceCrossQuery | None = None,
     macd_divergence_recent_window: MacdDivergenceRecentWindowQuery | None = None,
@@ -138,6 +143,8 @@ def stock_list(
         kdj_signal=kdj_signal,
         kdj_signal_zone=kdj_signal_zone,
         kdj_recent_window=kdj_recent_window,
+        psy_filter=psy_filter,
+        psy_recent_window=psy_recent_window,
         macd_divergences=macd_divergences,
         macd_divergence_cross=macd_divergence_cross,
         macd_divergence_recent_window=macd_divergence_recent_window,
@@ -257,6 +264,57 @@ async def stock_kdj_indicator(
     if calculation is None:
         raise HTTPException(status_code=404, detail="KDJ 指标暂不可用")
     return KdjIndicatorResponse(
+        market=market,
+        code=code,
+        period=period,
+        summary=calculation.summary,
+        items=list(calculation.points),
+    )
+
+
+@router.get(
+    "/stocks/{market}/{code}/indicators/psy",
+    response_model=PsyIndicatorResponse,
+)
+async def stock_psy_indicator(
+    request: Request,
+    market: Market,
+    code: str,
+    period: IndicatorPeriod = "1d",
+):
+    stock = await asyncio.to_thread(
+        request.app.state.repository.get_stock, market, code
+    )
+    if stock is None:
+        raise HTTPException(status_code=404, detail="未找到该股票")
+    indicator_service = getattr(request.app.state, "indicator_service", None)
+    at = request_now(request)
+    clock = getattr(request.app.state, "clock", None)
+    market_open = bool(clock is not None and clock.is_open(at))
+    if indicator_service is not None and hasattr(indicator_service, "get_stock_psy"):
+        calculation = await indicator_service.get_stock_psy(
+            stock,
+            at,
+            market_open=market_open,
+            period=period,
+        )
+    else:
+        calculation = await asyncio.to_thread(
+            request.app.state.repository.get_psy, market, code, period
+        )
+        if calculation is None and indicator_service is not None:
+            await indicator_service.refresh_stock_psy(
+                stock,
+                at,
+                market_open=market_open,
+                period=period,
+            )
+            calculation = await asyncio.to_thread(
+                request.app.state.repository.get_psy, market, code, period
+            )
+    if calculation is None:
+        raise HTTPException(status_code=404, detail="PSY 指标暂不可用")
+    return PsyIndicatorResponse(
         market=market,
         code=code,
         period=period,

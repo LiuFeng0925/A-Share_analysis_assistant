@@ -19,6 +19,13 @@ from a_share_radar.domain.indicators import (
     MacdQuality,
     MacdSignal,
     MacdSummary,
+    PsyCalculation,
+    PsyMaSignal,
+    PsyPoint,
+    PsyQuality,
+    PsySignal,
+    PsySummary,
+    PsyZone,
     ZeroAxisPosition,
 )
 from a_share_radar.domain.models import Bar, Market
@@ -156,6 +163,66 @@ def seed_kdj(app, code: str = "600519", period: str = "1d") -> None:
     )
 
 
+def seed_psy(
+    app,
+    code: str = "600519",
+    period: str = "1d",
+    *,
+    value: float = 83.33,
+    zone: PsyZone = PsyZone.ABOVE_75,
+    signal: PsySignal = PsySignal.CROSS_UP_50,
+    ma_signal: PsyMaSignal = PsyMaSignal.NONE,
+    days: int | None = 0,
+) -> None:
+    market_time = datetime(2026, 8, 4, 15, 0, tzinfo=TZ)
+    point = PsyPoint(
+        market=Market.SH,
+        code=code,
+        period=period,
+        bar_time=market_time,
+        value=value,
+        ma_value=78.0,
+        zone=zone,
+        signal_type=signal,
+        ma_signal_type=ma_signal,
+        is_intraday=False,
+        quality=PsyQuality.OK,
+    )
+    app.state.repository.upsert_psy(
+        PsyCalculation(
+            summary=PsySummary(
+                market=Market.SH,
+                code=code,
+                period=period,
+                calculated_at=datetime(2026, 8, 4, 15, 5, tzinfo=TZ),
+                market_time=market_time,
+                value=value,
+                ma_value=78.0,
+                zone=zone,
+                signal_type=signal,
+                ma_signal_type=ma_signal,
+                signal_time=market_time if signal is not PsySignal.NONE else None,
+                recent_signal_days=days,
+                recent_signal_label=(
+                    "今日上穿50"
+                    if signal is PsySignal.CROSS_UP_50
+                    else "今日下穿50"
+                    if signal is PsySignal.CROSS_DOWN_50
+                    else "今日PSY≥75"
+                    if signal is PsySignal.ABOVE_75
+                    else "今日PSY≤25"
+                    if signal is PsySignal.BELOW_25
+                    else "暂无"
+                ),
+                status="warming" if zone is PsyZone.ABOVE_75 else "cooling",
+                is_intraday=False,
+                quality=PsyQuality.OK,
+            ),
+            points=(point,),
+        )
+    )
+
+
 def seed_band_indicators(app, code: str = "600519", period: str = "1d") -> None:
     bars = [
         Bar(
@@ -190,6 +257,7 @@ def seed_band_indicators(app, code: str = "600519", period: str = "1d") -> None:
 async def test_stock_list_accepts_macd_filters_and_returns_signal_fields(app_with_fixture_data):
     seed_macd(app_with_fixture_data)
     seed_kdj(app_with_fixture_data)
+    seed_psy(app_with_fixture_data)
 
     response = await get(
         app_with_fixture_data,
@@ -201,6 +269,8 @@ async def test_stock_list_accepts_macd_filters_and_returns_signal_fields(app_wit
             "kdj_signal": "golden_cross",
             "kdj_signal_zone": "low",
             "kdj_recent_window": "today",
+            "psy_filter": "cross_up_50",
+            "psy_recent_window": "today",
             "page_size": 10,
         },
     )
@@ -218,6 +288,11 @@ async def test_stock_list_accepts_macd_filters_and_returns_signal_fields(app_wit
     assert body["items"][0]["kdj_signal_zone"] == "low"
     assert body["items"][0]["kdj_current_zone"] == "oversold"
     assert body["items"][0]["kdj_quality"] == "partial"
+    assert body["items"][0]["psy_value"] == 83.33
+    assert body["items"][0]["psy_zone"] == "above_75"
+    assert body["items"][0]["psy_signal_type"] == "cross_up_50"
+    assert body["items"][0]["psy_signal_label"] == "今日上穿50"
+    assert body["items"][0]["psy_quality"] == "ok"
 
 
 async def test_stock_list_accepts_grouped_boll_filters_and_returns_daily_states(
@@ -471,3 +546,53 @@ async def test_stock_kdj_indicator_returns_404_for_unknown_stock(app_with_fixtur
     response = await get(app_with_fixture_data, "/api/stocks/SH/999999/indicators/kdj")
 
     assert response.status_code == 404
+
+
+async def test_stock_psy_indicator_endpoint_returns_summary_and_series(app_with_fixture_data):
+    seed_psy(app_with_fixture_data, period="30m")
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/indicators/psy",
+        params={"period": "30m"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["period"] == "30m"
+    assert body["summary"]["value"] == 83.33
+    assert body["summary"]["ma_value"] == 78.0
+    assert body["summary"]["zone"] == "above_75"
+    assert body["summary"]["signal_type"] == "cross_up_50"
+    assert body["summary"]["ma_signal_type"] == "none"
+    assert body["summary"]["recent_signal_label"] == "今日上穿50"
+    assert body["items"][0]["value"] == 83.33
+    assert body["items"][0]["ma_value"] == 78.0
+    assert body["items"][0]["ma_signal_type"] == "none"
+
+
+async def test_stock_psy_indicator_endpoint_refreshes_missing_period(app_with_fixture_data):
+    class FakeIndicatorService:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, bool, str]] = []
+
+        async def refresh_stock_psy(
+            self, stock, now, *, market_open: bool, period: str = "1d"
+        ) -> None:
+            self.calls.append((stock.code, market_open, period))
+            seed_psy(app_with_fixture_data, period=period)
+
+    service = FakeIndicatorService()
+    app_with_fixture_data.state.indicator_service = service
+    app_with_fixture_data.state.clock = type(
+        "OpenClock", (), {"is_open": lambda self, at: True}
+    )()
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/indicators/psy",
+        params={"period": "60m"},
+    )
+
+    assert response.status_code == 200
+    assert service.calls == [("600519", True, "60m")]

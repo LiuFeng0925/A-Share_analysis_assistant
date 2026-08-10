@@ -51,6 +51,34 @@ class KdjQuality(StrEnum):
     ERROR = "error"
 
 
+class PsySignal(StrEnum):
+    NONE = "none"
+    ABOVE_75 = "above_75"
+    BELOW_25 = "below_25"
+    CROSS_UP_50 = "cross_up_50"
+    CROSS_DOWN_50 = "cross_down_50"
+
+
+class PsyMaSignal(StrEnum):
+    NONE = "none"
+    GOLDEN_CROSS = "golden_cross"
+    DEATH_CROSS = "death_cross"
+
+
+class PsyZone(StrEnum):
+    ABOVE_75 = "above_75"
+    BELOW_25 = "below_25"
+    NEUTRAL = "neutral"
+    UNKNOWN = "unknown"
+
+
+class PsyQuality(StrEnum):
+    OK = "ok"
+    PARTIAL = "partial"
+    INSUFFICIENT = "insufficient"
+    ERROR = "error"
+
+
 class BandQuality(StrEnum):
     OK = "ok"
     PARTIAL = "partial"
@@ -253,6 +281,47 @@ class KdjSummary:
 class KdjCalculation:
     summary: KdjSummary
     points: tuple[KdjPoint, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PsyPoint:
+    market: Market
+    code: str
+    period: str
+    bar_time: datetime
+    value: float | None
+    ma_value: float | None
+    zone: PsyZone
+    signal_type: PsySignal
+    ma_signal_type: PsyMaSignal
+    is_intraday: bool
+    quality: PsyQuality
+
+
+@dataclass(frozen=True, slots=True)
+class PsySummary:
+    market: Market
+    code: str
+    period: str
+    calculated_at: datetime
+    market_time: datetime | None
+    value: float | None
+    ma_value: float | None
+    zone: PsyZone
+    signal_type: PsySignal
+    ma_signal_type: PsyMaSignal
+    signal_time: datetime | None
+    recent_signal_days: int | None
+    recent_signal_label: str
+    status: str
+    is_intraday: bool
+    quality: PsyQuality
+
+
+@dataclass(frozen=True, slots=True)
+class PsyCalculation:
+    summary: PsySummary
+    points: tuple[PsyPoint, ...]
 
 
 @dataclass(frozen=True, slots=True)

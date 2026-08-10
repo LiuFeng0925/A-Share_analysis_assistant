@@ -9,7 +9,7 @@ type IndicatorManual = {
   howToRead: string[];
   caution: string;
   systemUsage: string;
-  illustration: "macd" | "kdj" | "boll" | "bbiboll";
+  illustration: "macd" | "kdj" | "psy" | "boll" | "bbiboll";
 };
 
 const indicatorManuals: IndicatorManual[] = [
@@ -56,6 +56,28 @@ const indicatorManuals: IndicatorManual[] = [
     systemUsage:
       "当前系统已支持 KDJ 多周期计算、金叉死叉、J 值冷热标签，并在详情页作为 MACD 之后的辅助确认指标。",
     illustration: "kdj",
+  },
+  {
+    id: "psy",
+    title: "PSY 指标",
+    subtitle: "情绪温度：看最近上涨天数占比是否过热或过冷",
+    status: "已接入",
+    essence:
+      "PSY 的本质是最近一段时间里“上涨这件事”出现得有多密集。它只统计上涨根数占比，不关心每一天涨了多少，所以更像市场情绪温度计，而不是趋势强度指标。",
+    formulas: ["PSY = 最近 12 根上涨根数 ÷ 12 × 100", "上涨根 = 当前收盘价 > 前一根收盘价", "PSY ≥ 75 代表上涨天数偏密集；PSY ≤ 25 代表下跌天数偏密集"],
+    why:
+      "连续上涨会让短线情绪升温，连续下跌会让短线情绪降温。PSY 把这种涨跌频率压缩成 0—100 的读数，因此能帮助我们观察市场是否短期偏热、偏冷，以及情绪是否重新越过中性线。",
+    howToRead: [
+      "PSY 上穿 50 表示最近上涨天数开始多于下跌天数，短线情绪转强。",
+      "PSY 下穿 50 表示最近下跌天数开始多于上涨天数，短线情绪转弱。",
+      "PSY ≥ 75 表示短期偏热，说明上涨天数已经比较密集。",
+      "PSY ≤ 25 表示短期偏冷，说明下跌天数已经比较密集。",
+    ],
+    caution:
+      "PSY 不看涨跌幅大小，所以一根大阴线和一根小阴线都只算“下跌一天”。它适合看情绪频率，不能单独判断趋势力度，也不应把 75/25 当成绝对买卖线。",
+    systemUsage:
+      "当前系统已支持 PSY 多周期计算、PSY ≥ 75、PSY ≤ 25、上穿 50、下穿 50 标签，并支持列表筛选与详情页右侧展示。",
+    illustration: "psy",
   },
   {
     id: "boll",
@@ -106,6 +128,7 @@ const indicatorManuals: IndicatorManual[] = [
 function ManualIllustration({ type }: { type: IndicatorManual["illustration"] }) {
   if (type === "macd") return <MacdIllustration />;
   if (type === "kdj") return <KdjIllustration />;
+  if (type === "psy") return <PsyIllustration />;
   if (type === "boll") return <BollIllustration />;
   return <BbiBollIllustration />;
 }
@@ -155,6 +178,44 @@ function KdjIllustration() {
       <path d="M62 216 C96 184 122 224 154 140 C184 58 212 66 242 138 C274 222 304 230 334 158 C364 88 386 36 414 54 C442 72 452 132 462 46" fill="none" stroke="#a855f7" strokeWidth="3" strokeLinecap="round" opacity="0.82" />
       <text x="64" y="58" fill="#172033" fontSize="13" fontWeight="700">K / D / J 三线</text>
       <text x="52" y="270" fill="#687386" fontSize="12">看法：KDJ 更像短线温度计，J 线越极端，越要警惕情绪过热或过冷。</text>
+    </svg>
+  );
+}
+
+function PsyIllustration() {
+  const values = [38, 42, 46, 54, 58, 67, 76, 82, 70, 62, 48, 35, 24, 30, 44, 52];
+  const point = (value: number, index: number) => {
+    const x = 58 + index * 27;
+    const y = 220 - value * 1.65;
+    return `${x},${y}`;
+  };
+
+  return (
+    <svg className="indicator-illustration" role="img" aria-label="PSY 指标图示" viewBox="0 0 520 300">
+      <rect width="520" height="300" rx="18" fill="#f8fafc" />
+      <rect x="36" y="34" width="448" height="208" rx="12" fill="#fff" stroke="#dbe4f0" />
+      <rect x="54" y="66" width="412" height="42" rx="8" fill="#fee2e2" opacity="0.74" />
+      <rect x="54" y="178" width="412" height="42" rx="8" fill="#dcfce7" opacity="0.82" />
+      <line x1="54" y1="96" x2="466" y2="96" stroke="#e5484d" strokeDasharray="6 6" />
+      <line x1="54" y1="137.5" x2="466" y2="137.5" stroke="#94a3b8" strokeDasharray="6 6" />
+      <line x1="54" y1="178.75" x2="466" y2="178.75" stroke="#16a36f" strokeDasharray="6 6" />
+      <text x="390" y="88" fill="#b4232a" fontSize="12" fontWeight="700">75 短期偏热</text>
+      <text x="390" y="130" fill="#687386" fontSize="12" fontWeight="700">50 情绪中线</text>
+      <text x="390" y="202" fill="#08764f" fontSize="12" fontWeight="700">25 短期偏冷</text>
+      <polyline
+        points={values.map(point).join(" ")}
+        fill="none"
+        stroke="#3157d5"
+        strokeWidth="4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="139" cy="130.9" r="5" fill="#e5484d" />
+      <text x="150" y="126" fill="#b4232a" fontSize="12" fontWeight="700">上穿 50</text>
+      <circle cx="355" cy="140.8" r="5" fill="#16a36f" />
+      <text x="366" y="153" fill="#08764f" fontSize="12" fontWeight="700">下穿 50</text>
+      <text x="58" y="58" fill="#172033" fontSize="13" fontWeight="700">PSY = 最近上涨根数占比</text>
+      <text x="52" y="270" fill="#687386" fontSize="12">看法：PSY 读的是涨跌频率，50 是情绪分水岭，75/25 是短期过热或过冷提醒。</text>
     </svg>
   );
 }
