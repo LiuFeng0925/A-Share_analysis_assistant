@@ -79,6 +79,13 @@ class PsyQuality(StrEnum):
     ERROR = "error"
 
 
+class DmiQuality(StrEnum):
+    OK = "ok"
+    PARTIAL = "partial"
+    INSUFFICIENT = "insufficient"
+    ERROR = "error"
+
+
 class BandQuality(StrEnum):
     OK = "ok"
     PARTIAL = "partial"
@@ -322,6 +329,42 @@ class PsySummary:
 class PsyCalculation:
     summary: PsySummary
     points: tuple[PsyPoint, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DmiPoint:
+    market: Market
+    code: str
+    period: str
+    bar_time: datetime
+    pdi: float | None
+    mdi: float | None
+    adx: float | None
+    adxr: float | None
+    is_intraday: bool
+    quality: DmiQuality
+
+
+@dataclass(frozen=True, slots=True)
+class DmiSummary:
+    market: Market
+    code: str
+    period: str
+    calculated_at: datetime
+    market_time: datetime | None
+    pdi: float | None
+    mdi: float | None
+    adx: float | None
+    adxr: float | None
+    status: str
+    is_intraday: bool
+    quality: DmiQuality
+
+
+@dataclass(frozen=True, slots=True)
+class DmiCalculation:
+    summary: DmiSummary
+    points: tuple[DmiPoint, ...]
 
 
 @dataclass(frozen=True, slots=True)

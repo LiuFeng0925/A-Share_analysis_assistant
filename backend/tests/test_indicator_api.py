@@ -4,6 +4,10 @@ from zoneinfo import ZoneInfo
 from httpx import ASGITransport, AsyncClient
 
 from a_share_radar.domain.indicators import (
+    DmiCalculation,
+    DmiPoint,
+    DmiQuality,
+    DmiSummary,
     KdjCalculation,
     KdjPoint,
     KdjQuality,
@@ -217,6 +221,41 @@ def seed_psy(
                 status="warming" if zone is PsyZone.ABOVE_75 else "cooling",
                 is_intraday=False,
                 quality=PsyQuality.OK,
+            ),
+            points=(point,),
+        )
+    )
+
+
+def seed_dmi(app, code: str = "600519", period: str = "1d") -> None:
+    market_time = datetime(2026, 8, 4, 15, 0, tzinfo=TZ)
+    point = DmiPoint(
+        market=Market.SH,
+        code=code,
+        period=period,
+        bar_time=market_time,
+        pdi=31.2,
+        mdi=18.6,
+        adx=24.4,
+        adxr=22.8,
+        is_intraday=False,
+        quality=DmiQuality.OK,
+    )
+    app.state.repository.upsert_dmi(
+        DmiCalculation(
+            summary=DmiSummary(
+                market=Market.SH,
+                code=code,
+                period=period,
+                calculated_at=datetime(2026, 8, 4, 15, 5, tzinfo=TZ),
+                market_time=market_time,
+                pdi=point.pdi,
+                mdi=point.mdi,
+                adx=point.adx,
+                adxr=point.adxr,
+                status="ready",
+                is_intraday=False,
+                quality=DmiQuality.OK,
             ),
             points=(point,),
         )
@@ -591,6 +630,56 @@ async def test_stock_psy_indicator_endpoint_refreshes_missing_period(app_with_fi
     response = await get(
         app_with_fixture_data,
         "/api/stocks/SH/600519/indicators/psy",
+        params={"period": "60m"},
+    )
+
+    assert response.status_code == 200
+    assert service.calls == [("600519", True, "60m")]
+
+
+async def test_stock_dmi_indicator_endpoint_returns_summary_and_series(app_with_fixture_data):
+    seed_dmi(app_with_fixture_data, period="30m")
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/indicators/dmi",
+        params={"period": "30m"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["period"] == "30m"
+    assert body["summary"]["pdi"] == 31.2
+    assert body["summary"]["mdi"] == 18.6
+    assert body["summary"]["adx"] == 24.4
+    assert body["summary"]["adxr"] == 22.8
+    assert body["summary"]["status"] == "ready"
+    assert body["items"][0]["pdi"] == 31.2
+    assert body["items"][0]["mdi"] == 18.6
+    assert body["items"][0]["adx"] == 24.4
+    assert body["items"][0]["adxr"] == 22.8
+
+
+async def test_stock_dmi_indicator_endpoint_refreshes_missing_period(app_with_fixture_data):
+    class FakeIndicatorService:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, bool, str]] = []
+
+        async def refresh_stock_dmi(
+            self, stock, now, *, market_open: bool, period: str = "1d"
+        ) -> None:
+            self.calls.append((stock.code, market_open, period))
+            seed_dmi(app_with_fixture_data, period=period)
+
+    service = FakeIndicatorService()
+    app_with_fixture_data.state.indicator_service = service
+    app_with_fixture_data.state.clock = type(
+        "OpenClock", (), {"is_open": lambda self, at: True}
+    )()
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/indicators/dmi",
         params={"period": "60m"},
     )
 

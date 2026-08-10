@@ -1599,6 +1599,10 @@ tr:focus-visible {
   height: 760px;
 }
 
+.kline-chart.has-dmi {
+  height: 900px;
+}
+
 .indicator-panel {
   display: grid;
   gap: 12px;
@@ -2258,6 +2262,10 @@ tr:focus-visible {
 
   .kline-chart.has-kdj {
     height: 660px;
+  }
+
+  .kline-chart.has-dmi {
+    height: 820px;
   }
 
   .page-header {

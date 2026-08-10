@@ -11,6 +11,7 @@ from a_share_radar.api.schemas import (
     BbiBollIndicatorResponse,
     BollIndicatorResponse,
     DataStatusResponse,
+    DmiIndicatorResponse,
     KdjIndicatorResponse,
     MacdIndicatorResponse,
     MarketSummaryResponse,
@@ -315,6 +316,57 @@ async def stock_psy_indicator(
     if calculation is None:
         raise HTTPException(status_code=404, detail="PSY 指标暂不可用")
     return PsyIndicatorResponse(
+        market=market,
+        code=code,
+        period=period,
+        summary=calculation.summary,
+        items=list(calculation.points),
+    )
+
+
+@router.get(
+    "/stocks/{market}/{code}/indicators/dmi",
+    response_model=DmiIndicatorResponse,
+)
+async def stock_dmi_indicator(
+    request: Request,
+    market: Market,
+    code: str,
+    period: IndicatorPeriod = "1d",
+):
+    stock = await asyncio.to_thread(
+        request.app.state.repository.get_stock, market, code
+    )
+    if stock is None:
+        raise HTTPException(status_code=404, detail="未找到该股票")
+    indicator_service = getattr(request.app.state, "indicator_service", None)
+    at = request_now(request)
+    clock = getattr(request.app.state, "clock", None)
+    market_open = bool(clock is not None and clock.is_open(at))
+    if indicator_service is not None and hasattr(indicator_service, "get_stock_dmi"):
+        calculation = await indicator_service.get_stock_dmi(
+            stock,
+            at,
+            market_open=market_open,
+            period=period,
+        )
+    else:
+        calculation = await asyncio.to_thread(
+            request.app.state.repository.get_dmi, market, code, period
+        )
+        if calculation is None and indicator_service is not None:
+            await indicator_service.refresh_stock_dmi(
+                stock,
+                at,
+                market_open=market_open,
+                period=period,
+            )
+            calculation = await asyncio.to_thread(
+                request.app.state.repository.get_dmi, market, code, period
+            )
+    if calculation is None:
+        raise HTTPException(status_code=404, detail="DMI 指标暂不可用")
+    return DmiIndicatorResponse(
         market=market,
         code=code,
         period=period,

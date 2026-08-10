@@ -4,6 +4,7 @@ import type {
   BarSeries,
   BbiBollIndicator,
   BollIndicator,
+  DmiIndicator,
   KdjIndicator,
   MacdIndicator,
   Market,
@@ -137,6 +138,16 @@ export const marketApi = {
   ) =>
     request<PsyIndicator>(
       `/api/stocks/${market}/${encodeURIComponent(code)}/indicators/psy?period=${period}`,
+      options,
+    ),
+  getDmiIndicator: (
+    market: Market,
+    code: string,
+    period: BarPeriod = "1d",
+    options?: RequestOptions,
+  ) =>
+    request<DmiIndicator>(
+      `/api/stocks/${market}/${encodeURIComponent(code)}/indicators/dmi?period=${period}`,
       options,
     ),
   getBollIndicator: (

@@ -224,6 +224,36 @@ CREATE TABLE IF NOT EXISTS indicator_psy_series (
   PRIMARY KEY (market, code, period, bar_time)
 );
 
+CREATE TABLE IF NOT EXISTS indicator_dmi_latest (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  calculated_at TIMESTAMPTZ NOT NULL,
+  market_time TIMESTAMPTZ,
+  pdi DOUBLE,
+  mdi DOUBLE,
+  adx DOUBLE,
+  adxr DOUBLE,
+  status VARCHAR NOT NULL,
+  is_intraday BOOLEAN NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period)
+);
+
+CREATE TABLE IF NOT EXISTS indicator_dmi_series (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  bar_time TIMESTAMPTZ NOT NULL,
+  pdi DOUBLE,
+  mdi DOUBLE,
+  adx DOUBLE,
+  adxr DOUBLE,
+  is_intraday BOOLEAN NOT NULL,
+  quality VARCHAR NOT NULL,
+  PRIMARY KEY (market, code, period, bar_time)
+);
+
 CREATE TABLE IF NOT EXISTS indicator_boll_latest (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,

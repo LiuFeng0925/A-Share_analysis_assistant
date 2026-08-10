@@ -251,3 +251,17 @@ test("PSY 指标接口携带指定周期", async () => {
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
 });
+
+test("DMI 指标接口携带指定周期", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify({ market: "SH", code: "600519", period: "60m", items: [] })),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  await marketApi.getDmiIndicator("SH", "600519", "60m");
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/stocks/SH/600519/indicators/dmi?period=60m",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});

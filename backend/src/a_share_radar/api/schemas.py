@@ -246,6 +246,36 @@ class PsyIndicatorResponse(AttributeModel):
     items: list[PsyPointResponse]
 
 
+class DmiPointResponse(AttributeModel):
+    bar_time: AwareDatetime
+    pdi: float | None
+    mdi: float | None
+    adx: float | None
+    adxr: float | None
+    is_intraday: bool
+    quality: str
+
+
+class DmiSummaryResponse(AttributeModel):
+    calculated_at: AwareDatetime
+    market_time: AwareDatetime | None
+    pdi: float | None
+    mdi: float | None
+    adx: float | None
+    adxr: float | None
+    status: str
+    is_intraday: bool
+    quality: str
+
+
+class DmiIndicatorResponse(AttributeModel):
+    market: Market
+    code: str
+    period: str
+    summary: DmiSummaryResponse
+    items: list[DmiPointResponse]
+
+
 class BandPointResponse(AttributeModel):
     bar_time: AwareDatetime
     middle: float

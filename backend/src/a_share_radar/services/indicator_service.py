@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 from a_share_radar.domain.indicators import (
     BbiBollCalculation,
     BollCalculation,
+    DmiCalculation,
+    DmiQuality,
     KdjCalculation,
     KdjQuality,
     MacdCalculation,
@@ -17,6 +19,7 @@ from a_share_radar.domain.indicators import (
 from a_share_radar.domain.models import Stock
 from a_share_radar.services.bbiboll import calculate_bbiboll_series
 from a_share_radar.services.boll import calculate_boll_series
+from a_share_radar.services.dmi import calculate_dmi_series
 from a_share_radar.services.kdj import calculate_kdj_series
 from a_share_radar.services.macd import calculate_macd_series
 from a_share_radar.services.psy import calculate_psy_series
@@ -204,6 +207,39 @@ class IndicatorService:
             return _with_psy_quality(calculation, PsyQuality.ERROR)
         return calculation
 
+    async def get_stock_dmi(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str = "1d",
+    ) -> DmiCalculation | None:
+        if period not in SUPPORTED_INDICATOR_PERIODS:
+            raise ValueError(f"不支持的 DMI 周期：{period}")
+        await self._ensure_period_bars(stock, now, period)
+        bar_fetch_failed = await self._latest_bar_fetch_failed(stock, period)
+        calculation = await _run_repository_call(
+            self.repository.get_dmi, stock.market, stock.code, period
+        )
+        if bar_fetch_failed and calculation is not None:
+            return _with_dmi_quality(calculation, DmiQuality.ERROR)
+        if calculation is None or await self._indicator_is_stale(
+            calculation, stock, now, market_open=market_open
+        ):
+            await self.refresh_stock_dmi(
+                stock,
+                now,
+                market_open=market_open,
+                period=period,
+            )
+            calculation = await _run_repository_call(
+                self.repository.get_dmi, stock.market, stock.code, period
+            )
+        if bar_fetch_failed and calculation is not None:
+            return _with_dmi_quality(calculation, DmiQuality.ERROR)
+        return calculation
+
     async def _get_stock_band(
         self,
         stock: Stock | StockQuoteRow,
@@ -348,6 +384,45 @@ class IndicatorService:
             period=period,
         )
         await _run_repository_call(self.repository.upsert_psy, calculation)
+
+    async def refresh_stock_dmi(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str = "1d",
+    ) -> None:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("DMI 刷新时间必须包含时区")
+        if period not in SUPPORTED_INDICATOR_PERIODS:
+            raise ValueError(f"不支持的 DMI 周期：{period}")
+        lookback_days = INDICATOR_LOOKBACK_DAYS_BY_PERIOD[period]
+        adjustment = "none" if period == "1m" else "qfq"
+        latest_quote = await self._latest_quote(stock)
+        bars = await _run_repository_call(
+            self.repository.get_bars,
+            stock.market,
+            stock.code,
+            period,
+            datetime.combine(
+                now.date() - timedelta(days=lookback_days),
+                time.min,
+                tzinfo=SHANGHAI,
+            ),
+            datetime.combine(now.date(), time(23, 59, 59), tzinfo=SHANGHAI),
+            adjustment,
+        )
+        trading_days = await _run_repository_call(self.repository.list_trading_days)
+        calculation = calculate_dmi_series(
+            bars,
+            latest_quote=latest_quote,
+            trading_days=sorted(trading_days),
+            now=now,
+            market_open=market_open,
+            period=period,
+        )
+        await _run_repository_call(self.repository.upsert_dmi, calculation)
 
     async def refresh_stock_boll(
         self,
@@ -552,7 +627,13 @@ class IndicatorService:
 
     async def _indicator_is_stale(
         self,
-        calculation: BbiBollCalculation | BollCalculation | KdjCalculation | PsyCalculation,
+        calculation: (
+            BbiBollCalculation
+            | BollCalculation
+            | DmiCalculation
+            | KdjCalculation
+            | PsyCalculation
+        ),
         stock: Stock | StockQuoteRow,
         now: datetime,
         *,
@@ -608,6 +689,17 @@ def _with_psy_quality(
     calculation: PsyCalculation,
     quality: PsyQuality,
 ) -> PsyCalculation:
+    return replace(
+        calculation,
+        summary=replace(calculation.summary, quality=quality),
+        points=tuple(replace(point, quality=quality) for point in calculation.points),
+    )
+
+
+def _with_dmi_quality(
+    calculation: DmiCalculation,
+    quality: DmiQuality,
+) -> DmiCalculation:
     return replace(
         calculation,
         summary=replace(calculation.summary, quality=quality),

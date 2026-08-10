@@ -6,6 +6,7 @@ import {
   bbiBollIndicatorFixture,
   bollIndicatorFixture,
   dailyBarsFixture,
+  dmiIndicatorFixture,
   kdjIndicatorFixture,
   macdIndicatorFixture,
   psyIndicatorFixture,
@@ -233,6 +234,51 @@ describe("KlineChart", () => {
       }),
     ]));
     expect(lineNames).not.toEqual(expect.arrayContaining(["PSY 金叉", "PSY 死叉"]));
+  });
+
+  test("传入 DMI 时绘制 PDI、MDI、ADX、ADXR 四条副图线", () => {
+    const bars = {
+      ...dailyBarsFixture,
+      items: [
+        { ...dailyBarsFixture.items[0], bar_time: "2026-08-01T15:00:00+08:00" },
+        { ...dailyBarsFixture.items[0], bar_time: "2026-08-04T15:00:00+08:00" },
+      ],
+    };
+    const option = buildKlineOption(
+      bars,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "none",
+      undefined,
+      dmiIndicatorFixture,
+    );
+    const series = option.series as Array<{ name: string; type: string; data: unknown[] }>;
+    const legend = option.legend as { data: string[] };
+    const title = option.title as { text: string };
+    const zoom = option.dataZoom as Array<{ xAxisIndex?: number[] }>;
+
+    expect(title.text).toBe("DMI（日线）");
+    expect(legend.data).toEqual(["PDI", "MDI", "ADX", "ADXR"]);
+    expect(zoom[0].xAxisIndex).toEqual([0, 1, 2]);
+    expect(series.map((item) => item.name)).toEqual([
+      "K 线",
+      "成交量",
+      "PDI",
+      "MDI",
+      "ADX",
+      "ADXR",
+    ]);
+    expect(series.find((item) => item.name === "PDI")).toEqual(expect.objectContaining({
+      type: "line",
+      data: [28.4, 31.2],
+    }));
+    expect(series.find((item) => item.name === "ADXR")).toEqual(expect.objectContaining({
+      type: "line",
+      data: [19.8, 22.8],
+    }));
   });
 
   test("MACD 与 KDJ 共存时背离只在 MACD 副图标记且 K 线主图只保留普通高低点", () => {

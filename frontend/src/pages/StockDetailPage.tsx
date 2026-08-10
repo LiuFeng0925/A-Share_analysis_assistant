@@ -8,6 +8,7 @@ import type {
   BarSeries,
   BbiBollIndicator,
   BollIndicator,
+  DmiIndicator,
   KdjIndicator,
   MacdIndicator,
   Market,
@@ -190,6 +191,16 @@ function kdjQualityLabel(value: KdjIndicator["summary"]["quality"] | undefined) 
 }
 
 function psyQualityLabel(value: PsyIndicator["summary"]["quality"] | undefined) {
+  const labels = {
+    ok: "计算正常",
+    partial: "盘中动态",
+    insufficient: "数据不足",
+    error: "计算异常",
+  } as const;
+  return value ? labels[value] : "等待计算";
+}
+
+function dmiQualityLabel(value: DmiIndicator["summary"]["quality"] | undefined) {
   const labels = {
     ok: "计算正常",
     partial: "盘中动态",
@@ -493,6 +504,7 @@ export function StockDetailPage() {
   const [macd, setMacd] = useState<MacdIndicator | null>(null);
   const [kdj, setKdj] = useState<KdjIndicator | null>(null);
   const [psy, setPsy] = useState<PsyIndicator | null>(null);
+  const [dmi, setDmi] = useState<DmiIndicator | null>(null);
   const [boll, setBoll] = useState<BollIndicator | null>(null);
   const [bbiBoll, setBbiBoll] = useState<BbiBollIndicator | null>(null);
   const [bandOverlay, setBandOverlay] = useState<BandOverlay>(initialBandOverlay);
@@ -501,6 +513,7 @@ export function StockDetailPage() {
   const [macdLoading, setMacdLoading] = useState(Boolean(market && code));
   const [kdjLoading, setKdjLoading] = useState(Boolean(market && code));
   const [psyLoading, setPsyLoading] = useState(Boolean(market && code));
+  const [dmiLoading, setDmiLoading] = useState(Boolean(market && code));
   const [bollLoading, setBollLoading] = useState(Boolean(market && code));
   const [bbiBollLoading, setBbiBollLoading] = useState(Boolean(market && code));
   const [barsLoadingKey, setBarsLoadingKey] = useState<string | null>(null);
@@ -509,6 +522,7 @@ export function StockDetailPage() {
   const [macdError, setMacdError] = useState<string | null>(null);
   const [kdjError, setKdjError] = useState<string | null>(null);
   const [psyError, setPsyError] = useState<string | null>(null);
+  const [dmiError, setDmiError] = useState<string | null>(null);
   const [bollError, setBollError] = useState<string | null>(null);
   const [bbiBollError, setBbiBollError] = useState<string | null>(null);
   const [barsError, setBarsError] = useState<{ key: string; message: string } | null>(null);
@@ -518,6 +532,7 @@ export function StockDetailPage() {
   const macdRequestSequence = useRef(0);
   const kdjRequestSequence = useRef(0);
   const psyRequestSequence = useRef(0);
+  const dmiRequestSequence = useRef(0);
   const bollRequestSequence = useRef(0);
   const bbiBollRequestSequence = useRef(0);
   const summaryRequestSequence = useRef(0);
@@ -526,6 +541,7 @@ export function StockDetailPage() {
   const barsCacheRef = useRef(new Map<string, BarSeries>());
   const macdCacheRef = useRef(new Map<string, MacdIndicator>());
   const psyCacheRef = useRef(new Map<string, PsyIndicator>());
+  const dmiCacheRef = useRef(new Map<string, DmiIndicator>());
   const bollCacheRef = useRef(new Map<string, BollIndicator>());
   const bbiBollCacheRef = useRef(new Map<string, BbiBollIndicator>());
   const activeBarsRequestKeyRef = useRef<string | null>(null);
@@ -545,6 +561,7 @@ export function StockDetailPage() {
       macdRequestSequence.current += 1;
       kdjRequestSequence.current += 1;
       psyRequestSequence.current += 1;
+      dmiRequestSequence.current += 1;
       bollRequestSequence.current += 1;
       bbiBollRequestSequence.current += 1;
     };
@@ -675,6 +692,31 @@ export function StockDetailPage() {
       }
     } finally {
       if (mounted.current && sequence === psyRequestSequence.current) setPsyLoading(false);
+    }
+  }, [code, market, selectedPeriod]);
+
+  const loadDmi = useCallback(async (signal?: AbortSignal, silent = false) => {
+    if (!market || !code) return;
+    const key = macdKey(market, code, selectedPeriod.period);
+    const cached = dmiCacheRef.current.get(key);
+    const sequence = ++dmiRequestSequence.current;
+    setDmiLoading(true);
+    setDmiError(null);
+    setDmi(cached ?? null);
+    try {
+      const next = await marketApi.getDmiIndicator(market, code, selectedPeriod.period, { signal });
+      if (mounted.current && sequence === dmiRequestSequence.current) {
+        dmiCacheRef.current.set(key, next);
+        setDmi(next);
+      }
+    } catch (error) {
+      if (mounted.current && sequence === dmiRequestSequence.current) {
+        if (isAbortError(error)) return;
+        const prefix = silent ? "DMI 刷新失败" : "DMI 加载失败";
+        setDmiError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
+      }
+    } finally {
+      if (mounted.current && sequence === dmiRequestSequence.current) setDmiLoading(false);
     }
   }, [code, market, selectedPeriod]);
 
@@ -811,6 +853,12 @@ export function StockDetailPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    void loadDmi(controller.signal);
+    return () => controller.abort();
+  }, [loadDmi]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     void loadBoll(controller.signal);
     void loadBbiBoll(controller.signal);
     return () => controller.abort();
@@ -840,6 +888,7 @@ export function StockDetailPage() {
           loadMacd(signal, true),
           loadKdj(signal, true),
           loadPsy(signal, true),
+          loadDmi(signal, true),
           loadBoll(signal, true),
           loadBbiBoll(signal, true),
         ]);
@@ -854,7 +903,7 @@ export function StockDetailPage() {
         });
       }
     }
-  }, [loadBars, loadBbiBoll, loadBoll, loadKdj, loadMacd, loadPsy, loadStock]);
+  }, [loadBars, loadBbiBoll, loadBoll, loadDmi, loadKdj, loadMacd, loadPsy, loadStock]);
 
   usePolling(pollIndicators, 60_000, {
     enabled: autoRefreshEnabled,
@@ -904,6 +953,9 @@ export function StockDetailPage() {
   const matchingPsy = psy?.period === selectedPeriod.period ? psy : null;
   const chartPsy = visibleBars && matchingPsy?.period === visibleBars.period ? matchingPsy : null;
   const psySummary = matchingPsy?.summary;
+  const matchingDmi = dmi?.period === selectedPeriod.period ? dmi : null;
+  const chartDmi = visibleBars && matchingDmi?.period === visibleBars.period ? matchingDmi : null;
+  const dmiSummary = matchingDmi?.summary;
   const matchingBoll = boll?.period === selectedPeriod.period ? boll : null;
   const chartBoll = visibleBars && matchingBoll?.period === visibleBars.period ? matchingBoll : null;
   const bollSummary = matchingBoll?.summary;
@@ -1088,6 +1140,7 @@ export function StockDetailPage() {
               macd={chartMacd}
 	              kdj={chartKdj}
 	              psy={chartPsy}
+	              dmi={chartDmi}
 	              boll={chartBoll}
               bbiBoll={chartBbiBoll}
               bandOverlay={bandOverlay}
@@ -1236,6 +1289,36 @@ export function StockDetailPage() {
 	            </>
 	          ) : (
 	            <div className="indicator-state">暂无 PSY 指标</div>
+	          )}
+	        </article>
+	        <article className="indicator-card dmi-card">
+	          <header>
+	            <div>
+	              <h2>DMI 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+	            </div>
+	            <strong className={`indicator-quality ${dmiSummary?.quality ?? "pending"}`}>
+	              {dmiQualityLabel(dmiSummary?.quality)}
+	            </strong>
+	          </header>
+
+	          {dmiLoading && !matchingDmi ? (
+	            <div className="indicator-state" role="status">正在计算 DMI…</div>
+	          ) : dmiError && !matchingDmi ? (
+	            <div className="indicator-state is-error" role="alert">{dmiError}</div>
+	          ) : dmiSummary ? (
+	            <>
+	              <section className="indicator-result-group" aria-label="DMI 四线">
+	                <span>DMI 四线</span>
+	                <div className="indicator-result-tags">
+	                  <strong className="indicator-tag is-neutral">
+	                    {dmiSummary.status === "insufficient" ? "数据不足" : "PDI / MDI / ADX / ADXR"}
+	                  </strong>
+	                </div>
+	              </section>
+	              {dmiError && <span className="indicator-refresh-note" role="alert">{dmiError}</span>}
+	            </>
+	          ) : (
+	            <div className="indicator-state">暂无 DMI 指标</div>
 	          )}
 	        </article>
 	        <article className="indicator-card boll-card">

@@ -26,6 +26,10 @@ from a_share_radar.domain.indicators import (
     BollSummary,
     BollTag,
     BollTagType,
+    DmiCalculation,
+    DmiPoint,
+    DmiQuality,
+    DmiSummary,
     KdjCalculation,
     KdjPoint,
     KdjQuality,
@@ -1810,6 +1814,129 @@ class MarketRepository:
             for row in point_rows
         )
         return PsyCalculation(summary=summary, points=points)
+
+    def upsert_dmi(self, calculation: DmiCalculation) -> None:
+        summary = calculation.summary
+        point_rows = [
+            (
+                point.market.value,
+                point.code,
+                point.period,
+                point.bar_time,
+                point.pdi,
+                point.mdi,
+                point.adx,
+                point.adxr,
+                point.is_intraday,
+                point.quality.value,
+            )
+            for point in calculation.points
+        ]
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                connection.execute(
+                    """
+                    INSERT OR REPLACE INTO indicator_dmi_latest (
+                      market, code, period, calculated_at, market_time, pdi, mdi,
+                      adx, adxr, status, is_intraday, quality
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        summary.market.value,
+                        summary.code,
+                        summary.period,
+                        summary.calculated_at,
+                        summary.market_time,
+                        summary.pdi,
+                        summary.mdi,
+                        summary.adx,
+                        summary.adxr,
+                        summary.status,
+                        summary.is_intraday,
+                        summary.quality.value,
+                    ),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM indicator_dmi_series
+                    WHERE market = ? AND code = ? AND period = ?
+                    """,
+                    (summary.market.value, summary.code, summary.period),
+                )
+                if point_rows:
+                    connection.executemany(
+                        """
+                        INSERT INTO indicator_dmi_series (
+                          market, code, period, bar_time, pdi, mdi, adx, adxr,
+                          is_intraday, quality
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        point_rows,
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    def get_dmi(self, market: Market, code: str, period: str = "1d") -> DmiCalculation | None:
+        with self.database.lock:
+            connection = self.database.connection
+            summary_row = connection.execute(
+                """
+                SELECT market, code, period, CAST(calculated_at AS VARCHAR),
+                       CAST(market_time AS VARCHAR), pdi, mdi, adx, adxr,
+                       status, is_intraday, quality
+                FROM indicator_dmi_latest
+                WHERE market = ? AND code = ? AND period = ?
+                """,
+                (market.value, code, period),
+            ).fetchone()
+            if summary_row is None:
+                return None
+            point_rows = connection.execute(
+                """
+                SELECT market, code, period, CAST(bar_time AS VARCHAR),
+                       pdi, mdi, adx, adxr, is_intraday, quality
+                FROM indicator_dmi_series
+                WHERE market = ? AND code = ? AND period = ?
+                ORDER BY bar_time ASC
+                """,
+                (market.value, code, period),
+            ).fetchall()
+        summary = DmiSummary(
+            market=Market(summary_row[0]),
+            code=summary_row[1],
+            period=summary_row[2],
+            calculated_at=datetime.fromisoformat(summary_row[3]),
+            market_time=(
+                None if summary_row[4] is None else datetime.fromisoformat(summary_row[4])
+            ),
+            pdi=summary_row[5],
+            mdi=summary_row[6],
+            adx=summary_row[7],
+            adxr=summary_row[8],
+            status=summary_row[9],
+            is_intraday=summary_row[10],
+            quality=DmiQuality(summary_row[11]),
+        )
+        points = tuple(
+            DmiPoint(
+                market=Market(row[0]),
+                code=row[1],
+                period=row[2],
+                bar_time=datetime.fromisoformat(row[3]),
+                pdi=row[4],
+                mdi=row[5],
+                adx=row[6],
+                adxr=row[7],
+                is_intraday=row[8],
+                quality=DmiQuality(row[9]),
+            )
+            for row in point_rows
+        )
+        return DmiCalculation(summary=summary, points=points)
 
     def upsert_boll(self, calculation: BollCalculation) -> None:
         summary = calculation.summary

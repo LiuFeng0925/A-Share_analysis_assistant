@@ -29,6 +29,7 @@ export type PsyZone = "above_75" | "below_25" | "neutral" | "unknown";
 export type PsyFilter = Exclude<PsySignal, "none">;
 export type PsyRecentWindow = "today" | "3d" | "5d";
 export type PsyQuality = "ok" | "partial" | "insufficient" | "error";
+export type DmiQuality = "ok" | "partial" | "insufficient" | "error";
 export type BandQuality = "ok" | "partial" | "insufficient" | "error";
 export type BandPosition =
   | "above_upper"
@@ -366,6 +367,36 @@ export interface PsyIndicator {
   period: BarPeriod;
   summary: PsySummary;
   items: PsyPoint[];
+}
+
+export interface DmiPoint {
+  bar_time: string;
+  pdi: number | null;
+  mdi: number | null;
+  adx: number | null;
+  adxr: number | null;
+  is_intraday: boolean;
+  quality: DmiQuality;
+}
+
+export interface DmiSummary {
+  calculated_at: string;
+  market_time: string | null;
+  pdi: number | null;
+  mdi: number | null;
+  adx: number | null;
+  adxr: number | null;
+  status: string;
+  is_intraday: boolean;
+  quality: DmiQuality;
+}
+
+export interface DmiIndicator {
+  market: Market;
+  code: string;
+  period: BarPeriod;
+  summary: DmiSummary;
+  items: DmiPoint[];
 }
 
 export interface BandPoint {

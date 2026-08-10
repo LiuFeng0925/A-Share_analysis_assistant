@@ -6,6 +6,7 @@ import {
   bbiBollIndicatorFixture,
   bollIndicatorFixture,
   dailyBarsFixture,
+  dmiIndicatorFixture,
   kdjIndicatorFixture,
   macdIndicatorFixture,
   psyIndicatorFixture,
@@ -25,6 +26,7 @@ vi.mock("../api/client", () => ({
     getMacdIndicator: vi.fn(),
     getKdjIndicator: vi.fn(),
     getPsyIndicator: vi.fn(),
+    getDmiIndicator: vi.fn(),
     getBollIndicator: vi.fn(),
     getBbiBollIndicator: vi.fn(),
   },
@@ -36,6 +38,7 @@ vi.mock("../components/KlineChart", () => ({
     macd,
     kdj,
     psy,
+    dmi,
     boll,
     bbiBoll,
     bandOverlay,
@@ -44,6 +47,7 @@ vi.mock("../components/KlineChart", () => ({
     macd?: typeof macdIndicatorFixture | null;
     kdj?: typeof kdjIndicatorFixture | null;
     psy?: typeof psyIndicatorFixture | null;
+    dmi?: typeof dmiIndicatorFixture | null;
     boll?: typeof bollIndicatorFixture | null;
     bbiBoll?: typeof bbiBollIndicatorFixture | null;
     bandOverlay?: "boll" | "bbiboll" | "none";
@@ -52,7 +56,7 @@ vi.mock("../components/KlineChart", () => ({
       data-testid="kline-chart"
       data-macd-divergence-count={macd?.divergences.length ?? 0}
     >
-      {series.period}:{series.items.length}:{macd?.summary.recent_signal_label ?? "无 MACD"}:{kdj?.summary.recent_signal_label ?? "无 KDJ"}:{psy?.summary.recent_signal_label ?? "无 PSY"}:{bandOverlay}:{boll?.summary.position ?? "无 BOLL"}:{bbiBoll?.summary.structure ?? "无 BBIBOLL"}
+      {series.period}:{series.items.length}:{macd?.summary.recent_signal_label ?? "无 MACD"}:{kdj?.summary.recent_signal_label ?? "无 KDJ"}:{psy?.summary.recent_signal_label ?? "无 PSY"}:{dmi?.summary.status ?? "无 DMI"}:{bandOverlay}:{boll?.summary.position ?? "无 BOLL"}:{bbiBoll?.summary.structure ?? "无 BBIBOLL"}
     </div>
   ),
 }));
@@ -71,6 +75,7 @@ beforeEach(() => {
   vi.mocked(marketApi.getMacdIndicator).mockReset().mockResolvedValue(macdIndicatorFixture);
   vi.mocked(marketApi.getKdjIndicator).mockReset().mockResolvedValue(kdjIndicatorFixture);
   vi.mocked(marketApi.getPsyIndicator).mockReset().mockResolvedValue(psyIndicatorFixture);
+  vi.mocked(marketApi.getDmiIndicator).mockReset().mockResolvedValue(dmiIndicatorFixture);
   vi.mocked(marketApi.getBollIndicator).mockReset().mockResolvedValue(bollIndicatorFixture);
   vi.mocked(marketApi.getBbiBollIndicator).mockReset().mockResolvedValue(bbiBollIndicatorFixture);
 });
@@ -125,6 +130,21 @@ test("详情页展示 MACD 结果并把日线指标传给 K 线副图", async ()
   expect(screen.queryByText(/计算时间/)).not.toBeInTheDocument();
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("近 3 日金叉");
   expect(marketApi.getMacdIndicator).toHaveBeenCalledWith(
+    "SH",
+    "600519",
+    "1d",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
+test("详情页展示 DMI 四线入口并传给 K 线副图", async () => {
+  renderDetail();
+
+  expect(await screen.findByText("DMI 指标 · 日K")).toBeInTheDocument();
+  const group = screen.getByRole("region", { name: "DMI 四线" });
+  expect(within(group).getByText("PDI / MDI / ADX / ADXR")).toBeInTheDocument();
+  expect(screen.getByTestId("kline-chart")).toHaveTextContent("ready");
+  expect(marketApi.getDmiIndicator).toHaveBeenCalledWith(
     "SH",
     "600519",
     "1d",
