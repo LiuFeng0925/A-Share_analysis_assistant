@@ -28,6 +28,7 @@ from a_share_radar.storage.repository import MarketRepository, StockQuoteRow
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 MACD_DIVERGENCE_ALGORITHM_VERSION = datetime(2026, 8, 7, 23, 55, tzinfo=SHANGHAI)
+DMI_ALGORITHM_VERSION = datetime(2026, 8, 10, 23, 35, tzinfo=SHANGHAI)
 MACD_LOOKBACK_DAYS = 220
 SUPPORTED_MACD_PERIODS = {"1m", "5m", "15m", "30m", "60m", "1d", "1w", "1mo"}
 MACD_LOOKBACK_DAYS_BY_PERIOD = {
@@ -642,6 +643,12 @@ class IndicatorService:
         if calculation.summary.market_time is None:
             return True
         if calculation.summary.quality.value == "insufficient":
+            return True
+        if (
+            isinstance(calculation, DmiCalculation)
+            and now >= DMI_ALGORITHM_VERSION
+            and calculation.summary.calculated_at < DMI_ALGORITHM_VERSION
+        ):
             return True
         period = calculation.summary.period
         lookback_days = INDICATOR_LOOKBACK_DAYS_BY_PERIOD[period]

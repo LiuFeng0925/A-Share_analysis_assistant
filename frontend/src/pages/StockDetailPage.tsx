@@ -68,6 +68,29 @@ const BOLL_TAG_LABELS: Record<string, string> = {
   continue_below_lower: "连续处于下轨外",
 };
 
+const BOLL_TAG_RULES: Record<string, string> = {
+  low_squeeze: "触发：BOLL 带宽处于历史低位，说明波动收缩，后续可能等待方向选择。",
+  extreme_squeeze: "触发：BOLL 带宽处于极端低位，说明波动极度收缩，但不直接判断方向。",
+  upward_expansion: "触发：BOLL 带宽扩大，且中轨/价格结构偏上，说明波动向上扩张。",
+  downward_expansion: "触发：BOLL 带宽扩大，且中轨/价格结构偏下，说明波动向下扩张。",
+  upper_breakout: "触发：收盘价突破上轨，说明价格短期强于正常波动通道。",
+  lower_breakdown: "触发：收盘价跌破下轨，说明价格短期弱于正常波动通道。",
+  upper_reentry: "触发：前一周期在上轨外，本周期收回上轨内，说明上方偏离开始收敛。",
+  lower_reclaim: "触发：前一周期在下轨外，本周期收回下轨内，说明下方偏离开始收敛。",
+  walk_upper: "触发：价格连续贴近或运行在上轨附近，说明强势沿上轨推进。",
+  walk_lower: "触发：价格连续贴近或运行在下轨附近，说明弱势沿下轨推进。",
+  upper_touch_reject: "触发：触及上轨后收回，说明上轨附近存在短期压制。",
+  lower_touch_reclaim: "触发：触及下轨后收回，说明下轨附近存在短期承接。",
+  squeeze_bullish_above: "触发：收口阶段，阳线实体完整位于中轨上方，说明收缩后偏多观察。",
+  squeeze_bearish_below: "触发：收口阶段，阴线实体完整位于中轨下方，说明收缩后偏空观察。",
+  uptrend_upper_breakout: "触发：多头结构中突破上轨，说明趋势上沿继续被打开。",
+  downtrend_lower_breakdown: "触发：空头结构中跌破下轨，说明趋势下沿继续被打开。",
+  uptrend_upper_reentry: "触发：多头结构中冲出上轨后回到轨内，说明上攻短期降温。",
+  downtrend_lower_reclaim: "触发：空头结构中跌出下轨后收回轨内，说明下跌短期降温。",
+  continue_above_upper: "触发：连续收盘在上轨外，说明轨外强势延续。",
+  continue_below_lower: "触发：连续收盘在下轨外，说明轨外弱势延续。",
+};
+
 const BULLISH_BAND_VALUES = new Set([
   "upward_expansion", "upper", "bullish", "rising",
   "upper_breakout", "lower_reclaim", "walk_upper", "lower_touch_reclaim",
@@ -105,6 +128,25 @@ function movement(value: number | null | undefined) {
     : { className: "down", label: "下跌", prefix: "" };
 }
 
+function IndicatorTag({ label, tone, rule }: { label: string; tone: string; rule: string }) {
+  return (
+    <strong
+      className={`indicator-tag ${tone}`}
+      title={rule}
+      data-rule-tip={rule}
+      tabIndex={0}
+    >
+      {label}
+    </strong>
+  );
+}
+
+interface IndicatorTagView {
+  label: string;
+  tone: string;
+  rule: string;
+}
+
 function formatSigned(value: number | null | undefined, suffix = "") {
   const direction = movement(value);
   return isFiniteNumber(value)
@@ -128,16 +170,42 @@ function zeroAxisLabel(value: MacdIndicator["summary"]["zero_axis"] | undefined)
   return "零轴未知";
 }
 
+function zeroAxisRule(value: MacdIndicator["summary"]["zero_axis"] | undefined) {
+  if (value === "above") return "触发：DIFF 当前大于 0，MACD 运行在零轴线上方，整体动能偏强。";
+  if (value === "below") return "触发：DIFF 当前小于 0，MACD 运行在零轴线下方，整体动能偏弱。";
+  return "触发：当前 DIFF 与零轴关系暂时无法判断。";
+}
+
 function macdSignalTone(value: MacdIndicator["summary"]["signal_type"] | undefined) {
   if (value === "golden_cross") return "is-golden";
   if (value === "death_cross") return "is-death";
   return "is-muted";
 }
 
+function macdSignalRule(
+  value: MacdIndicator["summary"]["signal_type"] | undefined,
+  isRecent: boolean,
+) {
+  if (!isRecent || value === "none") return "触发：最近 5 个交易日内未出现 DIFF 与 DEA 的有效交叉。";
+  if (value === "golden_cross") return "触发：DIFF 上穿 DEA，形成 MACD 金叉，通常代表短期动能转强。";
+  if (value === "death_cross") return "触发：DIFF 下穿 DEA，形成 MACD 死叉，通常代表短期动能转弱。";
+  return "触发：MACD 交叉信号暂时无法判断。";
+}
+
 function divergenceLabel(divergence: MacdIndicator["divergences"][number]) {
   const direction = divergence.direction === "bottom" ? "底背离" : "顶背离";
   const status = divergence.status === "forming" ? "形成中" : "已确认";
   return `${direction}${status}`;
+}
+
+function macdDivergenceRule(divergence: MacdIndicator["divergences"][number]) {
+  const directionText = divergence.direction === "bottom"
+    ? "价格创新低或接近新低，但 DIFF/MACD 动能没有同步走弱，属于偏看涨观察。"
+    : "价格创新高或接近新高，但 DIFF/MACD 动能没有同步走强，属于偏看跌观察。";
+  const statusText = divergence.status === "forming"
+    ? "形成中表示当前背离条件已经出现，但右侧确认柱还未完全走完。"
+    : "已确认表示背离点右侧已经完成确认，未再破坏该背离结构。";
+  return `触发：${directionText}${statusText}`;
 }
 
 function divergenceTone(divergence: MacdIndicator["divergences"][number]) {
@@ -149,6 +217,12 @@ function divergenceSignalLabel(divergence: MacdIndicator["divergences"][number])
   if (divergence.corresponding_signal === "golden_cross") return "已出现金叉";
   if (divergence.corresponding_signal === "death_cross") return "已出现死叉";
   return "尚未出现对应交叉";
+}
+
+function divergenceSignalRule(divergence: MacdIndicator["divergences"][number]) {
+  if (divergence.corresponding_signal === "golden_cross") return "触发：该背离之后已经出现 DIFF 上穿 DEA 的金叉确认信号。";
+  if (divergence.corresponding_signal === "death_cross") return "触发：该背离之后已经出现 DIFF 下穿 DEA 的死叉确认信号。";
+  return "触发：该背离之后尚未出现对应的 MACD 交叉信号。";
 }
 
 function macdQualityLabel(value: MacdIndicator["summary"]["quality"] | undefined) {
@@ -167,6 +241,12 @@ function kdjZoneLabel(value: KdjIndicator["summary"]["current_zone"] | undefined
   return null;
 }
 
+function kdjZoneRule(value: KdjIndicator["summary"]["current_zone"] | undefined) {
+  if (value === "oversold") return "触发：K、D 当前低于 20，进入超卖区，代表短期情绪偏冷。";
+  if (value === "overbought") return "触发：K、D 当前高于 80，进入超买区，代表短期情绪偏热。";
+  return "触发：K、D 当前未进入超买或超卖区。";
+}
+
 function kdjExtremeJLabel(value: number | null | undefined) {
   if (!isFiniteNumber(value)) return null;
   if (value > 100) return "J>100 短期偏热";
@@ -174,10 +254,33 @@ function kdjExtremeJLabel(value: number | null | undefined) {
   return null;
 }
 
+function kdjExtremeJRule(value: number | null | undefined) {
+  if (!isFiniteNumber(value)) return "触发：J 值暂时无法计算。";
+  if (value > 100) return "触发：J > 100，短期动能偏热，容易进入冲高后的波动区。";
+  if (value < 0) return "触发：J < 0，短期动能偏冷，容易进入杀跌后的修复观察区。";
+  return "触发：J 值未进入极端区间。";
+}
+
 function kdjSignalZoneLabel(value: KdjIndicator["summary"]["signal_zone"] | undefined) {
   if (value === "low") return "低位";
   if (value === "high") return "高位";
   return null;
+}
+
+function kdjSignalRule(
+  value: KdjIndicator["summary"]["signal_type"] | undefined,
+  isRecent: boolean,
+) {
+  if (!isRecent || value === "none") return "触发：最近 5 个交易日内未出现 K 线与 D 线的有效交叉。";
+  if (value === "golden_cross") return "触发：K 线上穿 D 线，形成 KDJ 金叉，短期动能转强。";
+  if (value === "death_cross") return "触发：K 线下穿 D 线，形成 KDJ 死叉，短期动能转弱。";
+  return "触发：KDJ 交叉信号暂时无法判断。";
+}
+
+function kdjSignalZoneRule(value: KdjIndicator["summary"]["signal_zone"] | undefined) {
+  if (value === "low") return "触发：KDJ 交叉发生在低位区，更偏底部修复观察。";
+  if (value === "high") return "触发：KDJ 交叉发生在高位区，更偏高位风险观察。";
+  return "触发：KDJ 交叉不在明显高位或低位区。";
 }
 
 function kdjQualityLabel(value: KdjIndicator["summary"]["quality"] | undefined) {
@@ -224,6 +327,14 @@ function psySignalLabel(value: PsyIndicator["summary"]["signal_type"] | undefine
   return null;
 }
 
+function psySignalRule(value: PsyIndicator["summary"]["signal_type"] | undefined) {
+  if (value === "above_75") return "触发：PSY ≥ 75，且 PSY 线与 PSYMA 完成交叉，说明短期上涨情绪偏热。";
+  if (value === "below_25") return "触发：PSY ≤ 25，且 PSY 线与 PSYMA 完成交叉，说明短期下跌情绪偏冷。";
+  if (value === "cross_up_50") return "触发：PSY 上穿 50，多数周期由下跌转为上涨，市场情绪转强。";
+  if (value === "cross_down_50") return "触发：PSY 下穿 50，多数周期由上涨转为下跌，市场情绪转弱。";
+  return "触发：最近 5 个交易日内未出现 PSY 的有效情绪信号。";
+}
+
 function psySignalTone(value: PsyIndicator["summary"]["signal_type"] | undefined) {
   if (value === "above_75") return "is-death";
   if (value === "below_25") return "is-golden";
@@ -240,12 +351,25 @@ function bandPositionLabel(value: BollIndicator["summary"]["position"] | undefin
   return "位置未知";
 }
 
+function bandPositionRule(value: BollIndicator["summary"]["position"] | undefined) {
+  if (value === "above_upper") return "触发：收盘价位于上轨上方，说明价格短期强于正常波动通道。";
+  if (value === "middle_to_upper") return "触发：收盘价位于中轨与上轨之间，说明价格处于通道偏强区域。";
+  if (value === "lower_to_middle") return "触发：收盘价位于下轨与中轨之间，说明价格处于通道偏弱区域。";
+  if (value === "below_lower") return "触发：收盘价位于下轨下方，说明价格短期弱于正常波动通道。";
+  return "触发：当前收盘价与轨道位置暂时无法判断。";
+}
+
 function bandVolatilityLabel(value: BollIndicator["summary"]["volatility"] | undefined) {
   if (value === "low_squeeze") return "低波动收口";
   if (value === "extreme_squeeze") return "极端收口";
   if (value === "upward_expansion") return "向上扩张";
   if (value === "downward_expansion") return "向下扩张";
   return "波动常态";
+}
+
+function bandVolatilityRule(value: BollIndicator["summary"]["volatility"] | undefined) {
+  if (value && BOLL_TAG_RULES[value]) return BOLL_TAG_RULES[value];
+  return "触发：BOLL/BBIBOLL 带宽未进入明显收口或扩张，波动处于常态。";
 }
 
 function bbiStructureLabel(value: BbiBollIndicator["summary"]["structure"] | undefined) {
@@ -256,16 +380,36 @@ function bbiStructureLabel(value: BbiBollIndicator["summary"]["structure"] | und
   return "结构不明确";
 }
 
+function bbiStructureRule(value: BbiBollIndicator["summary"]["structure"] | undefined) {
+  if (value === "bullish") return "触发：价格位于 BBI 中轨上方，且中轨方向向上，说明多头结构占优。";
+  if (value === "bearish") return "触发：价格位于 BBI 中轨下方，且中轨方向向下，说明空头结构占优。";
+  if (value === "rising_below") return "触发：BBI 中轨向上但收盘价仍在中轨下方，趋势和价格位置存在分歧。";
+  if (value === "falling_above") return "触发：BBI 中轨向下但收盘价仍在中轨上方，趋势和价格位置存在分歧。";
+  return "触发：BBI 结构暂时不明确。";
+}
+
 function bandRunStateLabel(value: BollIndicator["summary"]["run_state"] | undefined) {
   if (value === "upper") return "沿上轨运行";
   if (value === "lower") return "沿下轨运行";
   return "普通运行";
 }
 
+function bandRunStateRule(value: BollIndicator["summary"]["run_state"] | undefined) {
+  if (value === "upper") return BOLL_TAG_RULES.walk_upper;
+  if (value === "lower") return BOLL_TAG_RULES.walk_lower;
+  return "触发：价格未持续贴近上轨或下轨，当前属于普通运行。";
+}
+
 function bbiDirectionLabel(value: BbiBollIndicator["summary"]["middle_direction"] | undefined) {
   if (value === "rising") return "BBI 中轨向上";
   if (value === "falling") return "BBI 中轨向下";
   return "BBI 中轨方向不明确";
+}
+
+function bbiDirectionRule(value: BbiBollIndicator["summary"]["middle_direction"] | undefined) {
+  if (value === "rising") return "触发：BBI 中轨连续抬高，说明多周期价格重心上移。";
+  if (value === "falling") return "触发：BBI 中轨连续走低，说明多周期价格重心下移。";
+  return "触发：BBI 中轨方向暂时不明确。";
 }
 
 function latestDistinctBandTags<T extends BollIndicator["tags"][number]>(tags: T[]) {
@@ -280,6 +424,171 @@ function latestDistinctBandTags<T extends BollIndicator["tags"][number]>(tags: T
 
 function bandEventLabel(tagType: string) {
   return BOLL_TAG_LABELS[tagType] ?? tagType;
+}
+
+function bandEventRule(tagType: string) {
+  return BOLL_TAG_RULES[tagType] ?? "触发：该布林事件来自最近 5 个交易日内的轨道位置或波动变化。";
+}
+
+type DmiPointLike = Pick<DmiIndicator["items"][number], "pdi" | "mdi" | "adx" | "adxr">;
+
+function dmiLatestPoint(indicator: DmiIndicator): DmiPointLike {
+  const latestItem = indicator.items.at(-1);
+  return latestItem ?? {
+    pdi: indicator.summary.pdi,
+    mdi: indicator.summary.mdi,
+    adx: indicator.summary.adx,
+    adxr: indicator.summary.adxr,
+  };
+}
+
+function dmiSeries(indicator: DmiIndicator): DmiPointLike[] {
+  return indicator.items.length > 0
+    ? indicator.items.map((item) => ({
+        pdi: item.pdi,
+        mdi: item.mdi,
+        adx: item.adx,
+        adxr: item.adxr,
+      }))
+    : [dmiLatestPoint(indicator)];
+}
+
+function dmiValue(point: DmiPointLike | undefined, key: keyof DmiPointLike) {
+  const value = point?.[key];
+  return isFiniteNumber(value) ? value : null;
+}
+
+function dmiIsRising(points: DmiPointLike[], key: keyof DmiPointLike) {
+  const [first, second, third] = points.slice(-3).map((point) => dmiValue(point, key));
+  return first !== null && second !== null && third !== null && third > second && second > first;
+}
+
+function dmiIsFalling(points: DmiPointLike[], key: keyof DmiPointLike) {
+  const [first, second, third] = points.slice(-3).map((point) => dmiValue(point, key));
+  return first !== null && second !== null && third !== null && third < second && second < first;
+}
+
+function dmiRecentReached(points: DmiPointLike[], key: keyof DmiPointLike, threshold: number) {
+  return points.slice(-5).some((point) => {
+    const value = dmiValue(point, key);
+    return value !== null && value >= threshold;
+  });
+}
+
+function dmiConsolidationCount(points: DmiPointLike[]) {
+  return points.slice(-3).filter((point) => {
+    const pdi = dmiValue(point, "pdi");
+    const mdi = dmiValue(point, "mdi");
+    const adx = dmiValue(point, "adx");
+    const adxr = dmiValue(point, "adxr");
+    return pdi !== null
+      && mdi !== null
+      && adx !== null
+      && adxr !== null
+      && adx < 20
+      && adxr < 20
+      && Math.abs(pdi - mdi) <= 5;
+  }).length;
+}
+
+function pushDmiTag(tags: IndicatorTagView[], tag: IndicatorTagView) {
+  if (!tags.some((item) => item.label === tag.label)) tags.push(tag);
+}
+
+function dmiTagsFor(
+  indicator: DmiIndicator | null,
+  psySummary: PsyIndicator["summary"] | undefined,
+): IndicatorTagView[] {
+  if (!indicator) {
+    return [{ label: "等待计算", tone: "is-muted", rule: "触发：DMI 数据尚未加载完成。" }];
+  }
+  if (indicator.summary.status === "insufficient" || indicator.summary.quality === "insufficient") {
+    return [{ label: "数据不足", tone: "is-muted", rule: "触发：DMI（N=14，M=6）需要足够 K 线周期才能计算 PDI、MDI、ADX、ADXR。" }];
+  }
+
+  const points = dmiSeries(indicator);
+  const latest = dmiLatestPoint(indicator);
+  const pdi = dmiValue(latest, "pdi");
+  const mdi = dmiValue(latest, "mdi");
+  const adx = dmiValue(latest, "adx");
+  const adxr = dmiValue(latest, "adxr");
+  if (pdi === null || mdi === null || adx === null || adxr === null) {
+    return [{ label: "数据不足", tone: "is-muted", rule: "触发：DMI（N=14，M=6）最新值不完整，暂时无法判断趋势标签。" }];
+  }
+
+  const tags: IndicatorTagView[] = [];
+  const pdiRising = dmiIsRising(points, "pdi");
+  const mdiRising = dmiIsRising(points, "mdi");
+  const mdiFalling = dmiIsFalling(points, "mdi");
+  const adxRising = dmiIsRising(points, "adx");
+  const adxFalling = dmiIsFalling(points, "adx");
+  const adxReached25 = dmiRecentReached(points, "adx", 25);
+
+  if (pdi > mdi && pdiRising && adxRising && adx >= 20) {
+    pushDmiTag(tags, {
+      label: "上涨趋势增强",
+      tone: "is-golden",
+      rule: "触发：DMI（N=14，M=6）中 PDI > MDI，且 PDI、ADX 连续上升，ADX ≥ 20，说明多方趋势力度正在增强。",
+    });
+  }
+  if (mdi > pdi && mdiRising && adxRising && adx >= 20) {
+    pushDmiTag(tags, {
+      label: "下跌趋势增强",
+      tone: "is-death",
+      rule: "触发：DMI（N=14，M=6）中 MDI > PDI，且 MDI、ADX 连续上升，ADX ≥ 20，说明空方趋势力度正在增强。",
+    });
+  }
+  if (dmiConsolidationCount(points) >= 2) {
+    pushDmiTag(tags, {
+      label: "盘整纠缠",
+      tone: "is-neutral",
+      rule: "触发：DMI（N=14，M=6）最近 3 根中至少 2 根满足 ADX < 20、ADXR < 20、PDI 与 MDI 差值 ≤ 5，说明趋势方向不清晰。",
+    });
+  }
+  if (pdi > mdi && adxReached25 && adxFalling && adx < adxr) {
+    pushDmiTag(tags, {
+      label: "上涨趋势衰减",
+      tone: "is-death",
+      rule: "触发：DMI（N=14，M=6）中 PDI > MDI，但近期 ADX 曾 ≥ 25 后连续下降，且 ADX < ADXR，说明上涨趋势力度开始衰减。",
+    });
+  }
+  if (mdi > pdi && adxReached25 && adxFalling && adx < adxr) {
+    pushDmiTag(tags, {
+      label: "下跌趋势衰减",
+      tone: "is-golden",
+      rule: "触发：DMI（N=14，M=6）中 MDI > PDI，但近期 ADX 曾 ≥ 25 后连续下降，且 ADX < ADXR，说明下跌趋势力度开始衰减。",
+    });
+  }
+  if (pdi <= 5) {
+    pushDmiTag(tags, {
+      label: "多方动能极弱",
+      tone: "is-death",
+      rule: "触发：DMI（N=14，M=6）中 PDI ≤ 5，说明当前多方推动力极弱。",
+    });
+  }
+  if (mdi <= 5) {
+    pushDmiTag(tags, {
+      label: "空方动能极弱",
+      tone: "is-golden",
+      rule: "触发：DMI（N=14，M=6）中 MDI ≤ 5，说明当前空方推动力极弱。",
+    });
+  }
+  if (
+    (psySummary?.zone === "below_25" || psySummary?.signal_type === "below_25")
+    && pdi <= 5
+    && mdiFalling
+    && adxFalling
+  ) {
+    pushDmiTag(tags, {
+      label: "超跌反弹观察",
+      tone: "is-golden",
+      rule: "触发：DMI（N=14，M=6）叠加 PSY ≤ 25，同时 PDI ≤ 5、MDI 连续下降、ADX 连续下降，说明超跌后空方动能衰减，可观察反弹。",
+    });
+  }
+
+  return tags.length > 0
+    ? tags
+    : [{ label: "无明显 DMI 标签", tone: "is-muted", rule: "触发：当前 DMI（N=14，M=6）未满足趋势增强、趋势衰减、盘整纠缠或动能极弱规则。" }];
 }
 
 function isRecentIndicatorEvent(recentDays: number | null | undefined) {
@@ -987,6 +1296,7 @@ export function StockDetailPage() {
   const extremeJLabel = kdjExtremeJLabel(kdjSummary?.j_value);
   const kdjZone = kdjZoneLabel(kdjSummary?.current_zone);
   const psySignal = psySignalIsRecent ? psySignalLabel(psySummary?.signal_type) : null;
+  const dmiTags = dmiTagsFor(matchingDmi, psySummary);
   const keyInsight = keyInsightFor(selectedPeriod, macdSummary, kdjSummary);
   const kdjSignalZone = kdjSignalIsRecent
     ? kdjSignalZoneLabel(kdjSummary?.signal_zone)
@@ -1172,16 +1482,16 @@ export function StockDetailPage() {
               <section className="indicator-result-group" aria-label="MACD 交叉">
                 <span>MACD 交叉</span>
                 <div className="indicator-result-tags">
-                  <strong
-                    className={`indicator-tag ${macdSignalIsRecent
-                      ? macdSignalTone(macdSummary.signal_type)
-                      : "is-muted"}`}
-                  >
-                    {macdSignalIsRecent ? macdSummary.recent_signal_label : "近 5 日暂无交叉"}
-                  </strong>
-                  <strong className="indicator-tag is-neutral">
-                    {zeroAxisLabel(macdSummary.zero_axis)}
-                  </strong>
+                  <IndicatorTag
+                    label={macdSignalIsRecent ? macdSummary.recent_signal_label : "近 5 日暂无交叉"}
+                    tone={macdSignalIsRecent ? macdSignalTone(macdSummary.signal_type) : "is-muted"}
+                    rule={macdSignalRule(macdSummary.signal_type, macdSignalIsRecent)}
+                  />
+                  <IndicatorTag
+                    label={zeroAxisLabel(macdSummary.zero_axis)}
+                    tone="is-neutral"
+                    rule={zeroAxisRule(macdSummary.zero_axis)}
+                  />
                 </div>
               </section>
               {recentMacdDivergences.length > 0 && (
@@ -1193,10 +1503,16 @@ export function StockDetailPage() {
                         className="indicator-divergence-item"
                         key={`${divergence.direction}-${divergence.pivot_time}-${divergence.detected_at}`}
                       >
-                        <strong className={`indicator-tag ${divergenceTone(divergence)}`}>
-                          {divergenceLabel(divergence)}
-                        </strong>
-                        <span>{divergenceSignalLabel(divergence)}</span>
+                        <IndicatorTag
+                          label={divergenceLabel(divergence)}
+                          tone={divergenceTone(divergence)}
+                          rule={macdDivergenceRule(divergence)}
+                        />
+                        <IndicatorTag
+                          label={divergenceSignalLabel(divergence)}
+                          tone={macdSignalTone(divergence.corresponding_signal)}
+                          rule={divergenceSignalRule(divergence)}
+                        />
                       </div>
                     ))}
                   </div>
@@ -1227,18 +1543,32 @@ export function StockDetailPage() {
               <section className="indicator-result-group" aria-label="KDJ 标签">
                 <span>KDJ 标签</span>
                 <div className="indicator-result-tags">
-                  <strong
-                    className={`indicator-tag ${kdjSignalIsRecent
-                      ? macdSignalTone(kdjSummary.signal_type)
-                      : "is-muted"}`}
-                  >
-                    {kdjSignalIsRecent ? kdjSummary.recent_signal_label : "近 5 日暂无交叉"}
-                  </strong>
+                  <IndicatorTag
+                    label={kdjSignalIsRecent ? kdjSummary.recent_signal_label : "近 5 日暂无交叉"}
+                    tone={kdjSignalIsRecent ? macdSignalTone(kdjSummary.signal_type) : "is-muted"}
+                    rule={kdjSignalRule(kdjSummary.signal_type, kdjSignalIsRecent)}
+                  />
                   {kdjSignalZone && (
-                    <strong className="indicator-tag is-neutral">{kdjSignalZone}</strong>
+                    <IndicatorTag
+                      label={kdjSignalZone}
+                      tone="is-neutral"
+                      rule={kdjSignalZoneRule(kdjSummary.signal_zone)}
+                    />
                   )}
-                  {kdjZone && <strong className="indicator-tag is-neutral">{kdjZone}</strong>}
-                  {extremeJLabel && <strong className="indicator-tag is-neutral">{extremeJLabel}</strong>}
+                  {kdjZone && (
+                    <IndicatorTag
+                      label={kdjZone}
+                      tone="is-neutral"
+                      rule={kdjZoneRule(kdjSummary.current_zone)}
+                    />
+                  )}
+                  {extremeJLabel && (
+                    <IndicatorTag
+                      label={extremeJLabel}
+                      tone="is-neutral"
+                      rule={kdjExtremeJRule(kdjSummary.j_value)}
+                    />
+                  )}
                   {kdjSignalIsRecent && kdjSummary.signal_time && (
                     <>
                       <span className="indicator-meta-text">
@@ -1276,13 +1606,11 @@ export function StockDetailPage() {
 	              <section className="indicator-result-group" aria-label="PSY 标签">
 	                <span>PSY 标签</span>
 	                <div className="indicator-result-tags">
-	                  <strong
-	                    className={`indicator-tag ${psySignal
-	                      ? psySignalTone(psySummary.signal_type)
-	                      : "is-muted"}`}
-	                  >
-	                    {psySignal ?? "近 5 日暂无穿越 50"}
-	                  </strong>
+	                  <IndicatorTag
+	                    label={psySignal ?? "近 5 日暂无穿越 50"}
+	                    tone={psySignal ? psySignalTone(psySummary.signal_type) : "is-muted"}
+	                    rule={psySignalRule(psySummary.signal_type)}
+	                  />
 	                </div>
 	              </section>
 	              {psyError && <span className="indicator-refresh-note" role="alert">{psyError}</span>}
@@ -1307,12 +1635,17 @@ export function StockDetailPage() {
 	            <div className="indicator-state is-error" role="alert">{dmiError}</div>
 	          ) : dmiSummary ? (
 	            <>
-	              <section className="indicator-result-group" aria-label="DMI 四线">
-	                <span>DMI 四线</span>
+	              <section className="indicator-result-group" aria-label="DMI 标签">
+	                <span>DMI 标签</span>
 	                <div className="indicator-result-tags">
-	                  <strong className="indicator-tag is-neutral">
-	                    {dmiSummary.status === "insufficient" ? "数据不足" : "PDI / MDI / ADX / ADXR"}
-	                  </strong>
+	                  {dmiTags.map((tag) => (
+	                    <IndicatorTag
+	                      key={tag.label}
+	                      label={tag.label}
+	                      tone={tag.tone}
+	                      rule={tag.rule}
+	                    />
+	                  ))}
 	                </div>
 	              </section>
 	              {dmiError && <span className="indicator-refresh-note" role="alert">{dmiError}</span>}
@@ -1339,17 +1672,33 @@ export function StockDetailPage() {
               <span>BOLL 标签</span>
               <div className="indicator-result-tags">
                 {!bollRecentTagLabels.has(bandPositionLabel(bollSummary.position)) && (
-                  <strong className="indicator-tag is-neutral">{bandPositionLabel(bollSummary.position)}</strong>
+                  <IndicatorTag
+                    label={bandPositionLabel(bollSummary.position)}
+                    tone="is-neutral"
+                    rule={bandPositionRule(bollSummary.position)}
+                  />
                 )}
                 {!bollRecentTagLabels.has(bandVolatilityLabel(bollSummary.volatility)) && (
-                  <strong className={`indicator-tag ${bandTone(bollSummary.volatility)}`}>{bandVolatilityLabel(bollSummary.volatility)}</strong>
+                  <IndicatorTag
+                    label={bandVolatilityLabel(bollSummary.volatility)}
+                    tone={bandTone(bollSummary.volatility)}
+                    rule={bandVolatilityRule(bollSummary.volatility)}
+                  />
                 )}
                 {!bollRecentTagLabels.has(bandRunStateLabel(bollSummary.run_state)) && (
-                  <strong className={`indicator-tag ${bandTone(bollSummary.run_state)}`}>{bandRunStateLabel(bollSummary.run_state)}</strong>
+                  <IndicatorTag
+                    label={bandRunStateLabel(bollSummary.run_state)}
+                    tone={bandTone(bollSummary.run_state)}
+                    rule={bandRunStateRule(bollSummary.run_state)}
+                  />
                 )}
                 {bollRecentTags.map((tag) => (
                   <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
-                    <strong className={`indicator-tag ${bandTone(tag.tag_type)}`}>{bandEventLabel(tag.tag_type)}</strong>
+                    <IndicatorTag
+                      label={bandEventLabel(tag.tag_type)}
+                      tone={bandTone(tag.tag_type)}
+                      rule={bandEventRule(tag.tag_type)}
+                    />
                     <small>{formatShanghaiDateTime(tag.tag_time)} · {tag.is_intraday ? "盘中动态" : "已确认"}</small>
                   </span>
                 ))}
@@ -1378,23 +1727,47 @@ export function StockDetailPage() {
               <span>BBIBOLL 标签</span>
               <div className="indicator-result-tags">
                 {!bbiBollRecentTagLabels.has(bandPositionLabel(bbiBollSummary.position)) && (
-                  <strong className="indicator-tag is-neutral">{bandPositionLabel(bbiBollSummary.position)}</strong>
+                  <IndicatorTag
+                    label={bandPositionLabel(bbiBollSummary.position)}
+                    tone="is-neutral"
+                    rule={bandPositionRule(bbiBollSummary.position)}
+                  />
                 )}
                 {!bbiBollRecentTagLabels.has(bbiDirectionLabel(bbiBollSummary.middle_direction)) && (
-                  <strong className={`indicator-tag ${bandTone(bbiBollSummary.middle_direction)}`}>{bbiDirectionLabel(bbiBollSummary.middle_direction)}</strong>
+                  <IndicatorTag
+                    label={bbiDirectionLabel(bbiBollSummary.middle_direction)}
+                    tone={bandTone(bbiBollSummary.middle_direction)}
+                    rule={bbiDirectionRule(bbiBollSummary.middle_direction)}
+                  />
                 )}
                 {!bbiBollRecentTagLabels.has(bbiStructureLabel(bbiBollSummary.structure)) && (
-                  <strong className={`indicator-tag ${bandTone(bbiBollSummary.structure)}`}>{bbiStructureLabel(bbiBollSummary.structure)}</strong>
+                  <IndicatorTag
+                    label={bbiStructureLabel(bbiBollSummary.structure)}
+                    tone={bandTone(bbiBollSummary.structure)}
+                    rule={bbiStructureRule(bbiBollSummary.structure)}
+                  />
                 )}
                 {!bbiBollRecentTagLabels.has(bandVolatilityLabel(bbiBollSummary.volatility)) && (
-                  <strong className={`indicator-tag ${bandTone(bbiBollSummary.volatility)}`}>{bandVolatilityLabel(bbiBollSummary.volatility)}</strong>
+                  <IndicatorTag
+                    label={bandVolatilityLabel(bbiBollSummary.volatility)}
+                    tone={bandTone(bbiBollSummary.volatility)}
+                    rule={bandVolatilityRule(bbiBollSummary.volatility)}
+                  />
                 )}
                 {!bbiBollRecentTagLabels.has(bandRunStateLabel(bbiBollSummary.run_state)) && (
-                  <strong className={`indicator-tag ${bandTone(bbiBollSummary.run_state)}`}>{bandRunStateLabel(bbiBollSummary.run_state)}</strong>
+                  <IndicatorTag
+                    label={bandRunStateLabel(bbiBollSummary.run_state)}
+                    tone={bandTone(bbiBollSummary.run_state)}
+                    rule={bandRunStateRule(bbiBollSummary.run_state)}
+                  />
                 )}
                 {bbiBollRecentTags.map((tag) => (
                   <span className="indicator-event-tag" key={`${tag.tag_type}-${tag.tag_time}`}>
-                    <strong className={`indicator-tag ${bandTone(tag.tag_type)}`}>{bandEventLabel(tag.tag_type)}</strong>
+                    <IndicatorTag
+                      label={bandEventLabel(tag.tag_type)}
+                      tone={bandTone(tag.tag_type)}
+                      rule={bandEventRule(tag.tag_type)}
+                    />
                     <small>{formatShanghaiDateTime(tag.tag_time)} · {tag.is_intraday ? "盘中动态" : "已确认"}</small>
                   </span>
                 ))}

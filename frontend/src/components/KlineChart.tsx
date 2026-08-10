@@ -25,16 +25,12 @@ const MACD_LEGEND_LABELS: Record<string, string> = {
   DEA: "DEA 黄线",
   "MACD 柱": "MACD 红绿柱",
 };
-const PERIOD_LABELS: Record<string, string> = {
-  "1m": "1分",
-  "5m": "5分",
-  "15m": "15分",
-  "30m": "30分",
-  "60m": "60分",
-  "1d": "日线",
-  "1w": "周线",
-  "1mo": "月线",
-};
+const INDICATOR_TITLE_LABELS = {
+  macd: "MACD（12,26,9）",
+  kdj: "KDJ（9,3,3）",
+  psy: "PSY（12,6）",
+  dmi: "DMI（14,6）",
+} as const;
 
 interface ZoomWindow {
   start: number;
@@ -570,7 +566,7 @@ export function buildKlineOption(
   const titles = [
     ...(hasMacd
       ? [{
-          text: `MACD（${PERIOD_LABELS[series.period] ?? series.period}）`,
+          text: INDICATOR_TITLE_LABELS.macd,
           left: 56,
           top: panelTitleTop("macd"),
           textStyle: { color: "#172033", fontSize: 12, fontWeight: 700 },
@@ -578,7 +574,7 @@ export function buildKlineOption(
       : []),
     ...(hasKdj
       ? [{
-          text: `KDJ（${PERIOD_LABELS[series.period] ?? series.period}）`,
+          text: INDICATOR_TITLE_LABELS.kdj,
           left: 56,
           top: panelTitleTop("kdj"),
           textStyle: { color: "#172033", fontSize: 12, fontWeight: 700 },
@@ -586,7 +582,7 @@ export function buildKlineOption(
       : []),
     ...(hasPsy
       ? [{
-          text: `PSY（${PERIOD_LABELS[series.period] ?? series.period}）`,
+          text: INDICATOR_TITLE_LABELS.psy,
           left: 56,
           top: panelTitleTop("psy"),
           textStyle: { color: "#172033", fontSize: 12, fontWeight: 700 },
@@ -594,7 +590,7 @@ export function buildKlineOption(
       : []),
     ...(hasDmi
       ? [{
-          text: `DMI（${PERIOD_LABELS[series.period] ?? series.period}）`,
+          text: INDICATOR_TITLE_LABELS.dmi,
           left: 56,
           top: panelTitleTop("dmi"),
           textStyle: { color: "#172033", fontSize: 12, fontWeight: 700 },

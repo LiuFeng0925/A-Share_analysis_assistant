@@ -114,7 +114,7 @@ describe("KlineChart", () => {
 
     expect(grids).toHaveLength(3);
     expect(zoom[0].xAxisIndex).toEqual([0, 1, 2]);
-    expect(title).toEqual(expect.objectContaining({ text: "MACD（日线）", left: 56 }));
+    expect(title).toEqual(expect.objectContaining({ text: "MACD（12,26,9）", left: 56 }));
     expect(legend).toEqual(expect.objectContaining({
       data: ["DIFF", "DEA", "MACD 柱"],
       left: 148,
@@ -260,7 +260,7 @@ describe("KlineChart", () => {
     const title = option.title as { text: string };
     const zoom = option.dataZoom as Array<{ xAxisIndex?: number[] }>;
 
-    expect(title.text).toBe("DMI（日线）");
+    expect(title.text).toBe("DMI（14,6）");
     expect(legend.data).toEqual(["PDI", "MDI", "ADX", "ADXR"]);
     expect(zoom[0].xAxisIndex).toEqual([0, 1, 2]);
     expect(series.map((item) => item.name)).toEqual([
@@ -485,7 +485,7 @@ describe("KlineChart", () => {
     ]));
   });
 
-  test("MACD 副图标题显示当前 K 线周期", () => {
+  test("副图标题显示指标计算参数，不再显示 K 线周期", () => {
     const option = buildKlineOption(
       { ...dailyBarsFixture, period: "5m" },
       undefined,
@@ -493,7 +493,29 @@ describe("KlineChart", () => {
     );
     const title = option.title as { text: string };
 
-    expect(title.text).toBe("MACD（5分）");
+    expect(title.text).toBe("MACD（12,26,9）");
+  });
+
+  test("多个副图标题分别展示对应计算参数", () => {
+    const option = buildKlineOption(
+      dailyBarsFixture,
+      undefined,
+      macdIndicatorFixture,
+      kdjIndicatorFixture,
+      undefined,
+      undefined,
+      "none",
+      psyIndicatorFixture,
+      dmiIndicatorFixture,
+    );
+    const titles = option.title as Array<{ text: string }>;
+
+    expect(titles.map((item) => item.text)).toEqual([
+      "MACD（12,26,9）",
+      "KDJ（9,3,3）",
+      "PSY（12,6）",
+      "DMI（14,6）",
+    ]);
   });
 
   test("MACD 下方绘制 KDJ 并让四个横轴共享缩放", () => {

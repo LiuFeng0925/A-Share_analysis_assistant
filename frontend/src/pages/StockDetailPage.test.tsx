@@ -123,6 +123,14 @@ test("详情页展示 MACD 结果并把日线指标传给 K 线副图", async ()
   expect(screen.getByText("近 3 日金叉")).toBeInTheDocument();
   expect(screen.getByText("零轴线上")).toBeInTheDocument();
   expect(screen.getByText("MACD 交叉")).toBeInTheDocument();
+  expect(screen.getByText("近 3 日金叉")).toHaveAttribute(
+    "title",
+    expect.stringContaining("DIFF 上穿 DEA"),
+  );
+  expect(screen.getByText("零轴线上")).toHaveAttribute(
+    "title",
+    expect.stringContaining("DIFF 当前大于 0"),
+  );
   expect(screen.queryByText("DIFF 0.18")).not.toBeInTheDocument();
   expect(screen.queryByText("DEA 0.11")).not.toBeInTheDocument();
   expect(screen.queryByText("红绿柱")).not.toBeInTheDocument();
@@ -137,18 +145,123 @@ test("详情页展示 MACD 结果并把日线指标传给 K 线副图", async ()
   );
 });
 
-test("详情页展示 DMI 四线入口并传给 K 线副图", async () => {
+test("详情页根据 DMI 四线计算趋势标签并传给 K 线副图", async () => {
+  vi.mocked(marketApi.getDmiIndicator).mockResolvedValue({
+    ...dmiIndicatorFixture,
+    summary: {
+      ...dmiIndicatorFixture.summary,
+      pdi: 31.2,
+      mdi: 4.6,
+      adx: 24.4,
+      adxr: 22.8,
+    },
+    items: [
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-01T15:00:00+08:00",
+        pdi: 25.1,
+        mdi: 5.2,
+        adx: 19.8,
+        adxr: 19.1,
+      },
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-03T15:00:00+08:00",
+        pdi: 28.6,
+        mdi: 4.9,
+        adx: 21.6,
+        adxr: 20.3,
+      },
+      {
+        ...dmiIndicatorFixture.items[1],
+        bar_time: "2026-08-04T15:00:00+08:00",
+        pdi: 31.2,
+        mdi: 4.6,
+        adx: 24.4,
+        adxr: 22.8,
+      },
+    ],
+  });
   renderDetail();
 
   expect(await screen.findByText("DMI 指标 · 日K")).toBeInTheDocument();
-  const group = screen.getByRole("region", { name: "DMI 四线" });
-  expect(within(group).getByText("PDI / MDI / ADX / ADXR")).toBeInTheDocument();
+  const group = screen.getByRole("region", { name: "DMI 标签" });
+  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("N=14，M=6"),
+  );
+  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("PDI > MDI"),
+  );
+  expect(within(group).getByText("空方动能极弱")).toHaveAttribute(
+    "title",
+    expect.stringContaining("MDI ≤ 5"),
+  );
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("ready");
   expect(marketApi.getDmiIndicator).toHaveBeenCalledWith(
     "SH",
     "600519",
     "1d",
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
+test("DMI 与 PSY 同时极弱下行减弱时展示超跌反弹观察", async () => {
+  vi.mocked(marketApi.getPsyIndicator).mockResolvedValue({
+    ...psyIndicatorFixture,
+    summary: {
+      ...psyIndicatorFixture.summary,
+      zone: "below_25",
+      signal_type: "below_25",
+      recent_signal_label: "今日PSY≤25",
+    },
+  });
+  vi.mocked(marketApi.getDmiIndicator).mockResolvedValue({
+    ...dmiIndicatorFixture,
+    summary: {
+      ...dmiIndicatorFixture.summary,
+      pdi: 4.2,
+      mdi: 28.1,
+      adx: 21.3,
+      adxr: 24.8,
+    },
+    items: [
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-01T15:00:00+08:00",
+        pdi: 5.1,
+        mdi: 33.8,
+        adx: 27.4,
+        adxr: 25.2,
+      },
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-03T15:00:00+08:00",
+        pdi: 4.8,
+        mdi: 30.6,
+        adx: 24.6,
+        adxr: 25.1,
+      },
+      {
+        ...dmiIndicatorFixture.items[1],
+        bar_time: "2026-08-04T15:00:00+08:00",
+        pdi: 4.2,
+        mdi: 28.1,
+        adx: 21.3,
+        adxr: 24.8,
+      },
+    ],
+  });
+
+  renderDetail();
+
+  const group = await screen.findByRole("region", { name: "DMI 标签" });
+  expect(within(group).getByText("多方动能极弱")).toBeInTheDocument();
+  expect(within(group).getByText("下跌趋势衰减")).toBeInTheDocument();
+  expect(within(group).getByText("超跌反弹观察")).toHaveAttribute(
+    "title",
+    expect.stringContaining("PSY ≤ 25"),
   );
 });
 
@@ -186,6 +299,10 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   const bollGroup = screen.getByRole("group", { name: "BOLL 标签" });
   expect(bollGroup).toHaveTextContent("上轨突破");
   expect(within(bollGroup).getByText("上轨突破")).toHaveClass("is-golden");
+  expect(within(bollGroup).getByText("上轨突破")).toHaveAttribute(
+    "title",
+    expect.stringContaining("收盘价突破上轨"),
+  );
   expect(within(bollGroup).getByText("收盘价在上轨外")).toHaveClass("is-neutral");
   expect(within(bollGroup).getAllByText("向上扩张")).toHaveLength(1);
   expect(within(bollGroup).getAllByText("沿上轨运行")).toHaveLength(1);
@@ -196,6 +313,10 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   const bbiBollGroup = screen.getByRole("group", { name: "BBIBOLL 标签" });
   expect(bbiBollGroup).toHaveTextContent("收口中轨上阳线");
   expect(within(bbiBollGroup).getByText("BBI 中轨向上")).toHaveClass("is-golden");
+  expect(within(bbiBollGroup).getByText("BBI 中轨向上")).toHaveAttribute(
+    "title",
+    expect.stringContaining("BBI 中轨连续抬高"),
+  );
   expect(within(bbiBollGroup).getByText("多头结构")).toHaveClass("is-golden");
   expect(within(bbiBollGroup).getAllByText("低波动收口")).toHaveLength(1);
   expect(within(bbiBollGroup).getAllByText("沿上轨运行")).toHaveLength(1);
@@ -302,6 +423,10 @@ test("详情页用紧凑交互样式展示 KDJ 标签和信号时间", async () 
   expect(screen.queryByText("D 17.10")).not.toBeInTheDocument();
   expect(screen.queryByText("J 20.40")).not.toBeInTheDocument();
   expect(screen.getByText("超卖区")).toBeInTheDocument();
+  expect(screen.getByText("超卖区")).toHaveAttribute(
+    "title",
+    expect.stringContaining("K、D 当前低于 20"),
+  );
   expect(screen.getByText("低位")).toBeInTheDocument();
   expect(screen.getAllByText("盘中动态").length).toBeGreaterThanOrEqual(1);
   expect(screen.getAllByText("2026-08-04 10:26:00").length).toBeGreaterThanOrEqual(1);
@@ -322,6 +447,10 @@ test("详情页右侧展示 PSY 四类标签的数值口径", async () => {
   const region = screen.getByLabelText("PSY 标签");
   expect(within(region).getByText("PSY ≥ 75 短期偏热")).toBeInTheDocument();
   expect(within(region).getByText("PSY ≥ 75 短期偏热")).toHaveClass("is-death");
+  expect(within(region).getByText("PSY ≥ 75 短期偏热")).toHaveAttribute(
+    "title",
+    expect.stringContaining("PSY ≥ 75"),
+  );
   expect(region).not.toHaveTextContent("PSY 上穿 50 情绪转强");
   expect(region).not.toHaveTextContent("高位");
   expect(region).not.toHaveTextContent("低位");

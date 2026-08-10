@@ -1617,7 +1617,7 @@ tr:focus-visible {
 }
 
 .indicator-card {
-  overflow: hidden;
+  overflow: visible;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -1712,16 +1712,52 @@ tr:focus-visible {
 .bbiboll-card .page-kicker { color: #08764d; }
 
 .indicator-tag {
+  position: relative;
   display: inline-flex;
   align-items: center;
   min-height: 26px;
   padding: 3px 8px;
   border: 1px solid transparent;
   border-radius: 6px;
+  cursor: help;
   font-size: 12px;
   font-weight: 800;
   line-height: 1.35;
   white-space: normal;
+}
+
+.indicator-tag:focus-visible {
+  outline: 2px solid rgba(49, 91, 240, 0.36);
+  outline-offset: 2px;
+}
+
+.indicator-tag[data-rule-tip]::after {
+  content: attr(data-rule-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  width: max-content;
+  max-width: 280px;
+  padding: 8px 10px;
+  color: #ffffff;
+  background: rgba(23, 32, 51, 0.94);
+  border-radius: 8px;
+  box-shadow: 0 10px 26px rgba(26, 43, 74, 0.22);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.45;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  white-space: normal;
+}
+
+.indicator-tag[data-rule-tip]:hover::after,
+.indicator-tag[data-rule-tip]:focus-visible::after {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .indicator-tag.is-golden,

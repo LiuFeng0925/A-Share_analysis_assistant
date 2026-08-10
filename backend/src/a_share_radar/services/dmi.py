@@ -11,8 +11,9 @@ from a_share_radar.domain.indicators import (
 from a_share_radar.domain.models import Bar, QualityStatus
 from a_share_radar.services.macd import SHANGHAI, _identity, _period_bars, _with_intraday_quote
 
-DMI_PERIOD = 14
-MINIMUM_DMI_BARS = DMI_PERIOD + 1
+DMI_DIRECTION_PERIOD = 14
+DMI_ADX_PERIOD = 6
+MINIMUM_DMI_BARS = DMI_DIRECTION_PERIOD + 1
 
 
 def calculate_dmi_series(
@@ -74,32 +75,29 @@ def calculate_dmi_series(
             )
         )
 
-    smoothed_tr = sum(raw_tr[1 : DMI_PERIOD + 1])
-    smoothed_pdm = sum(raw_pdm[1 : DMI_PERIOD + 1])
-    smoothed_mdm = sum(raw_mdm[1 : DMI_PERIOD + 1])
     points: list[DmiPoint] = []
-    dx_values: list[float] = []
+    dx_by_index: dict[int, float] = {}
     adx_by_index: dict[int, float] = {}
-    previous_adx: float | None = None
 
-    for index in range(DMI_PERIOD, len(calculation_bars)):
-        if index > DMI_PERIOD:
-            smoothed_tr = _wilder_smooth(smoothed_tr, raw_tr[index])
-            smoothed_pdm = _wilder_smooth(smoothed_pdm, raw_pdm[index])
-            smoothed_mdm = _wilder_smooth(smoothed_mdm, raw_mdm[index])
-        pdi = 0.0 if smoothed_tr == 0 else 100 * smoothed_pdm / smoothed_tr
-        mdi = 0.0 if smoothed_tr == 0 else 100 * smoothed_mdm / smoothed_tr
+    for index in range(DMI_DIRECTION_PERIOD, len(calculation_bars)):
+        window_start = index - DMI_DIRECTION_PERIOD + 1
+        tr_sum = sum(raw_tr[window_start : index + 1])
+        pdm_sum = sum(raw_pdm[window_start : index + 1])
+        mdm_sum = sum(raw_mdm[window_start : index + 1])
+        pdi = 0.0 if tr_sum == 0 else 100 * pdm_sum / tr_sum
+        mdi = 0.0 if tr_sum == 0 else 100 * mdm_sum / tr_sum
         dx = 0.0 if pdi + mdi == 0 else 100 * abs(pdi - mdi) / (pdi + mdi)
-        dx_values.append(dx)
+        dx_by_index[index] = dx
         adx = None
-        if len(dx_values) == DMI_PERIOD:
-            adx = sum(dx_values) / DMI_PERIOD
-        elif len(dx_values) > DMI_PERIOD and previous_adx is not None:
-            adx = (previous_adx * (DMI_PERIOD - 1) + dx) / DMI_PERIOD
+        adx_window = [
+            dx_by_index.get(dx_index)
+            for dx_index in range(index - DMI_ADX_PERIOD + 1, index + 1)
+        ]
+        if all(value is not None for value in adx_window):
+            adx = sum(value for value in adx_window if value is not None) / DMI_ADX_PERIOD
         if adx is not None:
             adx_by_index[index] = adx
-            previous_adx = adx
-        previous_period_adx = adx_by_index.get(index - DMI_PERIOD)
+        previous_period_adx = adx_by_index.get(index - DMI_ADX_PERIOD)
         adxr = (adx + previous_period_adx) / 2 if adx is not None and previous_period_adx is not None else None
         item = calculation_bars[index]
         points.append(
@@ -135,12 +133,6 @@ def calculate_dmi_series(
         ),
         points=tuple(points),
     )
-
-
-def _wilder_smooth(previous: float, current: float) -> float:
-    return previous - previous / DMI_PERIOD + current
-
-
 def _insufficient_calculation(
     *,
     market,

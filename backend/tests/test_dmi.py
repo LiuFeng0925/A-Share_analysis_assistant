@@ -90,7 +90,7 @@ def test_dmi_returns_insufficient_without_fifteen_matching_bars():
     assert result.summary.status == "insufficient"
 
 
-def test_dmi_calculates_pdi_mdi_adx_and_adxr_with_wilder_smoothing():
+def test_dmi_calculates_pdi_mdi_adx_and_adxr_for_steady_uptrend():
     result = calculate([float(index + 1) for index in range(43)])
 
     assert result.summary.quality is DmiQuality.OK
@@ -103,6 +103,39 @@ def test_dmi_calculates_pdi_mdi_adx_and_adxr_with_wilder_smoothing():
     assert result.points[-1].mdi == pytest.approx(0.0)
     assert result.points[-1].adx == pytest.approx(100.0)
     assert result.points[-1].adxr == pytest.approx(100.0)
+
+
+def test_dmi_uses_qianlong_14_6_parameters_for_adx_and_adxr():
+    prices = [
+        10.0, 10.7, 11.4, 10.9, 11.8, 12.3, 11.6, 12.8, 13.5, 12.9,
+        13.8, 14.6, 14.0, 13.4, 14.2, 15.0, 14.4, 13.8, 13.1, 13.7,
+        14.5, 15.2, 14.8, 15.6, 16.4, 15.9, 15.1, 14.3, 13.7, 14.1,
+        14.9, 15.8, 16.7, 16.2, 15.5, 16.1, 17.0, 17.8, 17.1, 16.5,
+        17.4, 18.2, 17.6,
+    ]
+    bars = [
+        bar(
+            index,
+            price,
+            high_price=price + (0.35 if index % 3 else 0.62),
+            low_price=price - (0.28 if index % 4 else 0.55),
+        )
+        for index, price in enumerate(prices)
+    ]
+
+    result = calculate_dmi_series(
+        bars,
+        latest_quote=None,
+        trading_days=[item.bar_time.date() for item in bars],
+        now=NOW,
+        market_open=False,
+        period="1d",
+    )
+
+    assert result.summary.pdi == pytest.approx(43.843648, rel=1e-6)
+    assert result.summary.mdi == pytest.approx(18.436482, rel=1e-6)
+    assert result.summary.adx == pytest.approx(23.641085, rel=1e-6)
+    assert result.summary.adxr == pytest.approx(24.940086, rel=1e-6)
 
 
 def test_dmi_calculates_only_requested_period_and_marks_dynamic_tail_partial():
