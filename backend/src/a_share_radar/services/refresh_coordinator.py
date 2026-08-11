@@ -32,7 +32,9 @@ class RefreshCoordinator:
         if worker_count < 1:
             raise ValueError("刷新协程数量必须大于零")
         self.worker_count = worker_count
-        self._queue: asyncio.PriorityQueue[tuple[int, int, int, RefreshKey]] = (
+        self._queue: asyncio.PriorityQueue[
+            tuple[int, int, int, RefreshKey | None]
+        ] = (
             asyncio.PriorityQueue()
         )
         self._pending: dict[RefreshKey, _PendingRefresh] = {}
@@ -40,6 +42,7 @@ class RefreshCoordinator:
         self._sequence = 0
         self._started = False
         self._closed = False
+        self._close_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         if self._closed:
@@ -83,21 +86,37 @@ class RefreshCoordinator:
         await self._queue.join()
 
     async def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        if self._close_task is None:
+            self._closed = True
+            self._close_task = asyncio.create_task(
+                self._shutdown(), name="bar-refresh-shutdown"
+            )
+        await asyncio.shield(self._close_task)
+
+    async def _shutdown(self) -> None:
         if not self._started:
             return
-        await self._queue.join()
-        for worker in self._workers:
-            worker.cancel()
+        live_workers = [worker for worker in self._workers if not worker.done()]
+        for _ in live_workers:
+            self._sequence += 1
+            self._queue.put_nowait((2**31 - 1, self._sequence, 0, None))
         await asyncio.gather(*self._workers, return_exceptions=True)
+        while True:
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            self._queue.task_done()
+        self._pending.clear()
+        await self._queue.join()
         self._workers.clear()
 
     async def _worker(self) -> None:
         while True:
             _, _, generation, key = await self._queue.get()
             try:
+                if key is None:
+                    return
                 pending = self._pending.get(key)
                 if pending is None or generation != pending.generation:
                     continue
@@ -108,7 +127,10 @@ class RefreshCoordinator:
                 try:
                     await pending.operation()
                 except asyncio.CancelledError:
-                    raise
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
+                    logger.warning("后台刷新任务被业务逻辑取消：%s", key)
                 except Exception:
                     logger.exception("后台刷新任务失败：%s", key)
                 finally:
@@ -131,7 +153,10 @@ class ActiveSeriesRegistry:
         ttl: timedelta = timedelta(minutes=5),
     ) -> tuple[BarSeriesKey, ...]:
         cutoff = at - ttl
-        active = [key for key, last_seen in self._last_seen.items() if last_seen >= cutoff]
+        expired = [key for key, last_seen in self._last_seen.items() if last_seen < cutoff]
+        for key in expired:
+            self._last_seen.pop(key, None)
+        active = list(self._last_seen)
         return tuple(
             sorted(
                 active,

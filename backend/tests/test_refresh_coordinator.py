@@ -127,6 +127,31 @@ async def test_close_waits_for_started_task_and_drops_unstarted_task():
         await coordinator.submit(_key("300750"), RefreshPriority.ACTIVE_DETAIL, pending)
 
 
+async def test_concurrent_close_callers_wait_for_the_same_shutdown():
+    coordinator = RefreshCoordinator(worker_count=1)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def active() -> None:
+        started.set()
+        await release.wait()
+
+    await coordinator.start()
+    await coordinator.submit(_key(), RefreshPriority.ACTIVE_DETAIL, active)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    first = asyncio.create_task(coordinator.close())
+    await asyncio.sleep(0)
+    second = asyncio.create_task(coordinator.close())
+    await asyncio.sleep(0)
+
+    try:
+        assert not first.done()
+        assert not second.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, second), timeout=1)
+
+
 async def test_failed_key_can_be_submitted_again():
     coordinator = RefreshCoordinator(worker_count=1)
     attempts = 0
@@ -147,6 +172,77 @@ async def test_failed_key_can_be_submitted_again():
     assert attempts == 2
 
 
+async def test_cancelled_operation_does_not_stop_worker_and_key_can_be_retried():
+    coordinator = RefreshCoordinator(worker_count=1)
+    calls: list[str] = []
+
+    async def cancelled() -> None:
+        calls.append("取消")
+        raise asyncio.CancelledError
+
+    async def succeeds(value: str) -> None:
+        calls.append(value)
+
+    await coordinator.start()
+    await coordinator.submit(_key("600519"), RefreshPriority.ACTIVE_DETAIL, cancelled)
+    await coordinator.submit(
+        _key("000001"),
+        RefreshPriority.DETAIL_PREFETCH,
+        lambda: succeeds("后续"),
+    )
+    await asyncio.wait_for(coordinator.join(), timeout=1)
+    assert await coordinator.submit(
+        _key("600519"),
+        RefreshPriority.ACTIVE_DETAIL,
+        lambda: succeeds("重提"),
+    )
+    await asyncio.wait_for(coordinator.join(), timeout=1)
+    await asyncio.wait_for(coordinator.close(), timeout=1)
+
+    assert calls == ["取消", "后续", "重提"]
+
+
+async def test_external_worker_cancellation_is_not_swallowed_as_business_cancellation():
+    coordinator = RefreshCoordinator(worker_count=1)
+    started = asyncio.Event()
+    wait_forever = asyncio.Event()
+
+    async def active() -> None:
+        started.set()
+        await wait_forever.wait()
+
+    await coordinator.start()
+    await coordinator.submit(_key(), RefreshPriority.ACTIVE_DETAIL, active)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    worker = coordinator._workers[0]
+    worker.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(asyncio.shield(worker), timeout=0.1)
+    await asyncio.wait_for(coordinator.close(), timeout=0.1)
+
+
+async def test_close_finishes_if_worker_is_cancelled_after_shutdown_starts():
+    coordinator = RefreshCoordinator(worker_count=1)
+    started = asyncio.Event()
+    wait_forever = asyncio.Event()
+
+    async def active() -> None:
+        started.set()
+        await wait_forever.wait()
+
+    await coordinator.start()
+    await coordinator.submit(_key(), RefreshPriority.ACTIVE_DETAIL, active)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    worker = coordinator._workers[0]
+    closing = asyncio.create_task(coordinator.close())
+    await asyncio.sleep(0)
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+
+    await asyncio.wait_for(closing, timeout=0.1)
+
+
 def test_active_series_registry_returns_only_keys_within_ttl():
     registry = ActiveSeriesRegistry()
     now = datetime(2026, 8, 11, 10, 0, tzinfo=TZ)
@@ -156,3 +252,4 @@ def test_active_series_registry_returns_only_keys_within_ttl():
     registry.touch(active, now - timedelta(minutes=5))
 
     assert registry.list_active(now) == (active,)
+    assert expired not in registry._last_seen

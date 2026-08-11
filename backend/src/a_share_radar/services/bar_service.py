@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -39,6 +40,12 @@ _EARLIEST_BAR_TIME = datetime(1990, 1, 1, tzinfo=SHANGHAI)
 _PROVIDER_LOCK_STRIPES = 256
 _HISTORY_HEAD_GAP_TOLERANCE_DAYS = {"1d": 7, "1w": 14, "1mo": 45}
 _DYNAMIC_BAR_TTL_SECONDS = 60
+_BAR_RANGE_OVERRIDE: ContextVar[tuple[datetime, datetime] | None] = ContextVar(
+    "K线刷新范围覆盖", default=None
+)
+_BAR_STOCK_OVERRIDE: ContextVar[Stock | None] = ContextVar(
+    "K线刷新股票覆盖", default=None
+)
 
 
 class BarQueryValidationError(ValueError):
@@ -169,9 +176,24 @@ class BarService:
             return existing
         start_date = min(missing_days)
         fetch_end_date = max(missing_days)
-        await self._fetch_daily_provider(
-            stock.market, stock.code, start_date, fetch_end_date, "1d", "qfq"
+        range_override = (
+            datetime.combine(start_date, time.min, tzinfo=SHANGHAI),
+            datetime.combine(fetch_end_date, time.max, tzinfo=SHANGHAI),
         )
+        range_token = _BAR_RANGE_OVERRIDE.set(range_override)
+        stock_token = _BAR_STOCK_OVERRIDE.set(stock)
+        try:
+            await self.refresh_bars(
+                stock.market,
+                stock.code,
+                "1d",
+                "all",
+                "qfq",
+                self._now(),
+            )
+        finally:
+            _BAR_STOCK_OVERRIDE.reset(stock_token)
+            _BAR_RANGE_OVERRIDE.reset(range_token)
         return await _run_repository_call(
             self.repository.get_bars,
             stock.market,
@@ -313,7 +335,9 @@ class BarService:
             raise BarQueryValidationError("K 线查询时间必须包含时区")
         if len(code) != 6 or not code.isascii() or not code.isdigit():
             raise BarStockNotFoundError("未找到该股票")
-        stock = await _run_repository_call(self.repository.get_stock, market, code)
+        stock = _BAR_STOCK_OVERRIDE.get()
+        if stock is None or stock.market is not market or stock.code != code:
+            stock = await _run_repository_call(self.repository.get_stock, market, code)
         if stock is None:
             raise BarStockNotFoundError("未找到该股票")
         return stock
@@ -336,7 +360,7 @@ class BarService:
         now: datetime,
         list_date: date | None,
     ) -> list[Bar]:
-        start, end = self._range(now, range_name)
+        start, end = _BAR_RANGE_OVERRIDE.get() or self._range(now, range_name)
         storage_end = self._storage_end(period, end)
         cached = await _run_repository_call(
             self.repository.get_bars,
@@ -347,10 +371,21 @@ class BarService:
             storage_end,
             adjustment,
         )
-        if period.endswith("m"):
+        range_override = _BAR_RANGE_OVERRIDE.get()
+        if range_override is not None and not period.endswith("m"):
+            fetched = await self._fetch_daily_provider(
+                market,
+                code,
+                start.date(),
+                end.date(),
+                period,
+                adjustment,
+            )
+        elif period.endswith("m"):
             await self._fetch_minute_increment(
                 market, code, period, adjustment, start, end, cached
             )
+            fetched = []
         else:
             fetched = await self._fetch_history_increment(
                 market,
@@ -1008,16 +1043,16 @@ class BarService:
             quality_status,
         )
         confirmed_ranges = None
-        if kind == "history" and period == "1d" and bars:
+        if kind == "history" and period in {"1d", "1w", "1mo"} and bars:
             reusable_ranges = tuple(
                 (
                     *self._storage_range(
-                        "history", bar.bar_time.date(), bar.bar_time.date()
+                        "history", *self._history_bar_coverage(period, bar)
                     ),
                     self._range_expires_at(
                         "history",
-                        "1d",
-                        bar.bar_time.date(),
+                        period,
+                        self._history_bar_coverage(period, bar)[1],
                         batch.acquired_at,
                         QualityStatus.OK,
                     ),
@@ -1049,6 +1084,23 @@ class BarService:
             confirmed_ranges=confirmed_ranges,
         )
         return bars
+
+    @staticmethod
+    def _history_bar_coverage(period: str, bar: Bar) -> tuple[date, date]:
+        bar_day = bar.bar_time.astimezone(SHANGHAI).date()
+        if period == "1d":
+            return bar_day, bar_day
+        if period == "1w":
+            week_start = bar_day - timedelta(days=bar_day.weekday())
+            return week_start, week_start + timedelta(days=6)
+        if period == "1mo":
+            month_start = bar_day.replace(day=1)
+            if month_start.month == 12:
+                next_month = date(month_start.year + 1, 1, 1)
+            else:
+                next_month = date(month_start.year, month_start.month + 1, 1)
+            return month_start, next_month - timedelta(days=1)
+        raise ValueError(f"不支持确认范围的历史 K 线周期：{period}")
 
     def _range_expires_at(
         self,

@@ -347,6 +347,165 @@ async def test_partial_history_reuses_valid_days_and_retries_only_missing_tail(
     assert audit.quality_status == "partial"
 
 
+@pytest.mark.parametrize(
+    ("period", "request_start", "request_end", "complete_days", "tail_day", "retry_start"),
+    [
+        (
+            "1w",
+            date(2026, 8, 3),
+            date(2026, 8, 23),
+            (date(2026, 8, 7), date(2026, 8, 14)),
+            date(2026, 8, 21),
+            date(2026, 8, 17),
+        ),
+        (
+            "1mo",
+            date(2026, 1, 1),
+            date(2026, 3, 31),
+            (date(2026, 1, 31), date(2026, 2, 28)),
+            date(2026, 3, 31),
+            date(2026, 3, 1),
+        ),
+    ],
+)
+async def test_partial_weekly_and_monthly_history_reuses_only_complete_ok_periods(
+    repository,
+    fake_source,
+    monkeypatch,
+    period,
+    request_start,
+    request_end,
+    complete_days,
+    tail_day,
+    retry_start,
+):
+    acquired_at = datetime(2026, 8, 19, 14, 0, tzinfo=TZ)
+    clock = [acquired_at]
+    template = fake_source.bar_rows[1]
+    returned_bars = tuple(
+        [
+            replace(
+                template,
+                period=period,
+                bar_time=datetime.combine(day, datetime.min.time(), tzinfo=TZ),
+                acquired_at=acquired_at,
+                quality_status=QualityStatus.OK,
+            )
+            for day in complete_days
+        ]
+        + [
+            replace(
+                template,
+                period=period,
+                bar_time=datetime.combine(tail_day, datetime.min.time(), tzinfo=TZ),
+                acquired_at=acquired_at,
+                is_complete=False,
+                quality_status=QualityStatus.PARTIAL,
+            )
+        ]
+    )
+    requests: list[tuple[date, date]] = []
+
+    async def partial_fetch(code, start, end, requested_period, adjustment):
+        requests.append((start, end))
+        return BarFetchBatch(
+            returned_bars,
+            acquired_at,
+            "fixture",
+            QualityStatus.PARTIAL,
+            raw_row_count=len(returned_bars) + 1,
+            invalid_row_count=1,
+        )
+
+    monkeypatch.setattr(fake_source, "fetch_daily_bars", partial_fetch)
+    service = BarService(
+        fake_source,
+        repository,
+        history_days=60,
+        now_provider=lambda: clock[0],
+    )
+    request = (
+        Market.SH,
+        "600519",
+        request_start,
+        request_end,
+        period,
+        "qfq",
+    )
+
+    await service._fetch_daily_provider(*request)
+    clock[0] = acquired_at + timedelta(seconds=61)
+    await service._fetch_daily_provider(*request)
+    audit = repository.latest_bar_ingestion(Market.SH, "600519", period, "qfq")
+
+    assert requests == [
+        (request_start, request_end),
+        (retry_start, request_end),
+    ]
+    assert audit is not None
+    assert audit.quality_status == "partial"
+
+
+async def test_daily_history_delegates_to_refresh_path_and_coalesces_same_key(
+    repository, fake_source, monkeypatch
+):
+    trading_days = _trading_days_ending(date(2026, 8, 4), 80)
+    target_days = trading_days[-60:]
+    repository.replace_trading_days(set(trading_days))
+    template = fake_source.bar_rows[1]
+    refreshed_bars = [
+        replace(
+            template,
+            bar_time=datetime(day.year, day.month, day.day, 15, 0, tzinfo=TZ),
+            acquired_at=datetime(2026, 8, 4, 16, 0, tzinfo=TZ),
+        )
+        for day in target_days
+    ]
+    refresh_started = asyncio.Event()
+    release_refresh = asyncio.Event()
+    refresh_calls = 0
+    refresh_time = datetime(2026, 8, 4, 16, 0, tzinfo=TZ)
+    refresh_times: list[datetime] = []
+    service = BarService(
+        fake_source,
+        repository,
+        history_days=60,
+        now_provider=lambda: refresh_time,
+    )
+
+    async def refresh_bars(market, code, period, range_name, adjustment, now):
+        nonlocal refresh_calls
+        refresh_calls += 1
+        refresh_times.append(now)
+        refresh_started.set()
+        await release_refresh.wait()
+        state = repository.commit_bars(
+            BarSeriesKey(market, code, period, adjustment), refreshed_bars, now
+        )
+        return CachedBarSeries(tuple(refreshed_bars), state, cache_hit=True)
+
+    async def direct_provider_fetch_is_forbidden(*args, **kwargs):
+        raise AssertionError("ensure_daily_history 不得直接调用数据源抓取入口")
+
+    monkeypatch.setattr(service, "refresh_bars", refresh_bars)
+    monkeypatch.setattr(
+        service, "_fetch_daily_provider", direct_provider_fetch_is_forbidden
+    )
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    first = asyncio.create_task(service.ensure_daily_history(stock, date(2026, 8, 4)))
+    second = asyncio.create_task(service.ensure_daily_history(stock, date(2026, 8, 4)))
+    await asyncio.wait_for(refresh_started.wait(), timeout=1)
+
+    assert refresh_calls == 1
+
+    release_refresh.set()
+    first_bars, second_bars = await asyncio.gather(first, second)
+
+    assert len(first_bars) == 60
+    assert second_bars == first_bars
+    assert refresh_times == [refresh_time]
+
+
 async def test_daily_history_requests_sixty_trading_days(repository, fake_source):
     trading_days = _trading_days_ending(date(2026, 8, 4), 80)
     repository.replace_trading_days(set(trading_days))
@@ -571,8 +730,8 @@ async def test_daily_history_write_runs_outside_event_loop(monkeypatch, reposito
 
     await service.ensure_daily_history(Stock("600519", Market.SH, "贵州茅台"), date(2026, 8, 4))
 
-    assert len(write_threads) == 1
-    assert write_threads[0] != event_loop_thread
+    assert len(write_threads) == 2
+    assert all(thread_id != event_loop_thread for thread_id in write_threads)
 
 
 async def test_history_bootstrap_stock_list_runs_outside_event_loop(
