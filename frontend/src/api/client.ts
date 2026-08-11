@@ -5,6 +5,7 @@ import type {
   BbiBollIndicator,
   BollIndicator,
   DmiIndicator,
+  DetailVersions,
   KdjIndicator,
   MacdIndicator,
   Market,
@@ -13,6 +14,8 @@ import type {
   StockPage,
   StockQuery,
   StockQuote,
+  StockDetailSnapshot,
+  StockDetailUpdate,
 } from "./types";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -21,6 +24,10 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 export interface RequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+}
+
+export interface DetailRequestOptions extends RequestOptions {
+  intent: "active" | "prefetch";
 }
 
 export function isAbortError(error: unknown): boolean {
@@ -107,6 +114,36 @@ export const marketApi = {
     });
     return request<BarSeries>(
       `/api/stocks/${params.market}/${encodeURIComponent(params.code)}/bars?${query}`,
+      options,
+    );
+  },
+  getStockDetail: (params: BarQuery, options: DetailRequestOptions) => {
+    const query = new URLSearchParams({
+      period: params.period,
+      range: params.range,
+      adjustment: params.adjustment,
+      intent: options.intent,
+    });
+    return request<StockDetailSnapshot>(
+      `/api/stocks/${params.market}/${encodeURIComponent(params.code)}/detail?${query}`,
+      options,
+    );
+  },
+  getStockDetailUpdates: (
+    params: BarQuery,
+    versions: DetailVersions,
+    options?: RequestOptions,
+  ) => {
+    const query = new URLSearchParams({
+      period: params.period,
+      range: params.range,
+      adjustment: params.adjustment,
+    });
+    if (versions.quote) query.set("quote_version", versions.quote);
+    query.set("bar_version", String(versions.bar));
+    query.set("indicator_version", String(versions.indicator));
+    return request<StockDetailUpdate>(
+      `/api/stocks/${params.market}/${encodeURIComponent(params.code)}/detail/updates?${query}`,
       options,
     );
   },

@@ -899,6 +899,55 @@ describe("KlineChart", () => {
     globalThis.ResizeObserver = previousResizeObserver;
   });
 
+  test("切换周期后再切回会恢复该周期自己的缩放视窗", () => {
+    const chart = {
+      setOption: vi.fn(),
+      dispatchAction: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    let dataZoomHandler: ((event: { start: number; end: number }) => void) | undefined;
+    chart.on.mockImplementation((event, handler) => {
+      if (event === "datazoom") dataZoomHandler = handler;
+    });
+    vi.mocked(echarts.init).mockReturnValue(chart as never);
+    const daily = makeBars(120);
+    const thirtyMinute = { ...makeBars(120), period: "30m" as const };
+    const { rerender } = render(createElement(KlineChart, { series: daily }));
+    act(() => dataZoomHandler?.({ start: 18, end: 72 }));
+
+    rerender(createElement(KlineChart, { series: thirtyMinute }));
+    rerender(createElement(KlineChart, { series: daily }));
+
+    const restoredOption = chart.setOption.mock.calls.at(-1)?.[0] as {
+      dataZoom: Array<{ start: number; end: number }>;
+    };
+    expect(restoredOption.dataZoom[0]).toEqual(expect.objectContaining({ start: 18, end: 72 }));
+    expect(chart.dispose).not.toHaveBeenCalled();
+  });
+
+  test("同周期默认视窗在新增柱后保持原百分比并继续跟随尾部", () => {
+    const chart = {
+      setOption: vi.fn(),
+      dispatchAction: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    vi.mocked(echarts.init).mockReturnValue(chart as never);
+    const { rerender } = render(createElement(KlineChart, { series: makeBars(120) }));
+
+    rerender(createElement(KlineChart, { series: makeBars(121) }));
+
+    const refreshedOption = chart.setOption.mock.calls.at(-1)?.[0] as {
+      dataZoom: Array<{ start: number; end: number }>;
+    };
+    expect(refreshedOption.dataZoom[0]).toEqual(expect.objectContaining({ start: 50, end: 100 }));
+  });
+
   test("按钮派发缩放后仅在 ECharts 回发事件时更新可见区间", () => {
     const chart = {
       setOption: vi.fn(),

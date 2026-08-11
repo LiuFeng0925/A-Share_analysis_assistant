@@ -1245,11 +1245,10 @@ export function KlineChart({
   const initialZoom = defaultZoomForSeries(series);
   const zoomRef = useRef<ZoomWindow>(initialZoom);
   const [zoomWindow, setZoomWindow] = useState<ZoomWindow>(initialZoom);
-  const manualZoomRef = useRef(false);
   const identityRef = useRef("");
+  const viewportByIdentityRef = useRef(new Map<string, ZoomWindow>());
 
-  const commitZoomWindow = useCallback((next: ZoomWindow, manual = false) => {
-    if (manual) manualZoomRef.current = true;
+  const commitZoomWindow = useCallback((next: ZoomWindow) => {
     zoomRef.current = next;
     setZoomWindow(next);
   }, []);
@@ -1264,7 +1263,11 @@ export function KlineChart({
       const event = rawEvent as DataZoomEvent;
       const next = event.batch?.[0] ?? event;
       if (isFiniteNumber(next.start) && isFiniteNumber(next.end)) {
-        commitZoomWindow({ start: next.start, end: next.end }, true);
+        const nextWindow = { start: next.start, end: next.end };
+        if (identityRef.current) {
+          viewportByIdentityRef.current.set(identityRef.current, nextWindow);
+        }
+        commitZoomWindow(nextWindow);
       }
     };
     chart.on("datazoom", handleDataZoom);
@@ -1286,10 +1289,8 @@ export function KlineChart({
     const defaultZoom = defaultZoomForSeries(series);
     if (identityRef.current !== identity) {
       identityRef.current = identity;
-      manualZoomRef.current = false;
-      commitZoomWindow(defaultZoom);
-    } else if (!manualZoomRef.current) {
-      commitZoomWindow(defaultZoom);
+      const savedZoom = viewportByIdentityRef.current.get(identity);
+      commitZoomWindow(savedZoom ?? defaultZoom);
     }
     chartRef.current?.setOption(
       buildKlineOption(series, zoomRef.current, macd, kdj, boll, bbiBoll, bandOverlay, psy, dmi),

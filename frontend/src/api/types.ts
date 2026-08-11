@@ -464,3 +464,42 @@ export interface BbiBollIndicator {
   items: BbiBollPoint[];
   tags: BandTag[];
 }
+
+export type RefreshStatus = "preparing" | "fresh" | "stale" | "refreshing" | "failed";
+
+export interface DetailVersions {
+  quote: string | null;
+  bar: number;
+  indicator: number;
+  indicator_source_bar: number;
+}
+
+export interface IndicatorBundle {
+  macd: MacdIndicator | null;
+  kdj: KdjIndicator | null;
+  boll: BollIndicator | null;
+  bbiboll: BbiBollIndicator | null;
+  psy: PsyIndicator | null;
+  dmi: DmiIndicator | null;
+}
+
+export interface DetailRefreshStatus {
+  bars: RefreshStatus;
+  indicators: RefreshStatus;
+}
+
+export interface StockDetailSnapshot {
+  stock: StockQuote;
+  bars: BarSeries;
+  indicators: IndicatorBundle;
+  versions: DetailVersions;
+  status: DetailRefreshStatus;
+}
+
+export interface StockDetailUpdate {
+  stock: StockQuote | null;
+  bars: { replace_all: boolean; upsert: Bar[] } | null;
+  indicators: IndicatorBundle | null;
+  versions: DetailVersions;
+  status: DetailRefreshStatus;
+}

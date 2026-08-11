@@ -16,6 +16,8 @@ import type {
   PsyIndicator,
   QualityStatus,
   StockQuote,
+  StockDetailSnapshot,
+  StockDetailUpdate,
 } from "../api/types";
 import { KlineChart, type BandOverlay } from "../components/KlineChart";
 import { usePolling } from "../hooks/usePolling";
@@ -681,10 +683,6 @@ function periodKey(market: Market, code: string, option: PeriodOption) {
   return `${market}/${code}/${option.period}/${option.range}/${option.adjustment}`;
 }
 
-function macdKey(market: Market, code: string, period: BarPeriod) {
-  return `${market}/${code}/${period}`;
-}
-
 function indicatorPeriodLabel(option: PeriodOption) {
   if (option.label === "今日") return "今日 1分";
   return option.label;
@@ -723,6 +721,73 @@ function keyInsightFor(
 function readableError(error: unknown, scope: "股票" | "K 线") {
   const message = error instanceof Error ? error.message : "未知错误";
   return `${scope}加载失败：${message}`;
+}
+
+interface DetailCacheEntry {
+  snapshot: StockDetailSnapshot;
+}
+
+interface DetailInflightEntry {
+  promise: Promise<StockDetailSnapshot>;
+  controller: AbortController;
+  intent: "active" | "prefetch";
+}
+
+interface DetailUpdateInflightEntry {
+  promise: Promise<void>;
+  controller: AbortController;
+}
+
+interface LatestQuoteState {
+  stock: StockQuote;
+  version: string | null;
+}
+
+function quoteVersionTime(value: string | null | undefined) {
+  if (!value) return Number.NEGATIVE_INFINITY;
+  const timestamp = Date.parse(value);
+  return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp;
+}
+
+function isOlderDetailUpdate(previous: StockDetailSnapshot, update: StockDetailUpdate) {
+  return update.versions.bar < previous.versions.bar
+    || update.versions.indicator < previous.versions.indicator
+    || quoteVersionTime(update.versions.quote) < quoteVersionTime(previous.versions.quote);
+}
+
+function isUnchangedDetailUpdate(previous: StockDetailSnapshot, update: StockDetailUpdate) {
+  return update.stock === null
+    && update.bars === null
+    && update.indicators === null
+    && update.versions.quote === previous.versions.quote
+    && update.versions.bar === previous.versions.bar
+    && update.versions.indicator === previous.versions.indicator
+    && update.versions.indicator_source_bar === previous.versions.indicator_source_bar
+    && update.status.bars === previous.status.bars
+    && update.status.indicators === previous.status.indicators;
+}
+
+function mergeBars(previous: BarSeries, update: NonNullable<StockDetailUpdate["bars"]>) {
+  if (update.replace_all) return { ...previous, items: [...update.upsert] };
+  const byTime = new Map(previous.items.map((item) => [item.bar_time, item]));
+  update.upsert.forEach((item) => byTime.set(item.bar_time, item));
+  return {
+    ...previous,
+    items: Array.from(byTime.values()).sort((left, right) => left.bar_time.localeCompare(right.bar_time)),
+  };
+}
+
+function mergeDetailUpdate(
+  previous: StockDetailSnapshot,
+  update: StockDetailUpdate,
+): StockDetailSnapshot {
+  return {
+    stock: update.stock ?? previous.stock,
+    bars: update.bars ? mergeBars(previous.bars, update.bars) : previous.bars,
+    indicators: update.indicators ?? previous.indicators,
+    versions: update.versions,
+    status: update.status,
+  };
 }
 
 function StockSwitcher({ onSelect }: { onSelect: (stock: StockQuote) => void }) {
@@ -881,24 +946,10 @@ export function StockDetailPage() {
   const market = useMemo(() => asMarket(params.market), [params.market]);
   const code = params.code?.trim() ?? "";
   const [selectedPeriod, setSelectedPeriod] = useState<(typeof PERIODS)[number]>(DEFAULT_PERIOD);
-  const [stock, setStock] = useState<StockQuote | null>(null);
+  const [detailSnapshot, setDetailSnapshot] = useState<StockDetailSnapshot | null>(null);
+  const [displayedBarsKey, setDisplayedBarsKey] = useState<string | null>(null);
   const [marketSummary, setMarketSummary] = useState<MarketSummary | null>(null);
-  const [bars, setBars] = useState<BarSeries | null>(null);
-  const [macd, setMacd] = useState<MacdIndicator | null>(null);
-  const [kdj, setKdj] = useState<KdjIndicator | null>(null);
-  const [psy, setPsy] = useState<PsyIndicator | null>(null);
-  const [dmi, setDmi] = useState<DmiIndicator | null>(null);
-  const [boll, setBoll] = useState<BollIndicator | null>(null);
-  const [bbiBoll, setBbiBoll] = useState<BbiBollIndicator | null>(null);
   const [bandOverlay, setBandOverlay] = useState<BandOverlay>(initialBandOverlay);
-  const [loadedBarsKey, setLoadedBarsKey] = useState<string | null>(null);
-  const [stockLoading, setStockLoading] = useState(Boolean(market && code));
-  const [macdLoading, setMacdLoading] = useState(Boolean(market && code));
-  const [kdjLoading, setKdjLoading] = useState(Boolean(market && code));
-  const [psyLoading, setPsyLoading] = useState(Boolean(market && code));
-  const [dmiLoading, setDmiLoading] = useState(Boolean(market && code));
-  const [bollLoading, setBollLoading] = useState(Boolean(market && code));
-  const [bbiBollLoading, setBbiBollLoading] = useState(Boolean(market && code));
   const [barsLoadingKey, setBarsLoadingKey] = useState<string | null>(null);
   const [barsRefreshingKey, setBarsRefreshingKey] = useState<string | null>(null);
   const [stockError, setStockError] = useState<string | null>(null);
@@ -910,28 +961,18 @@ export function StockDetailPage() {
   const [bbiBollError, setBbiBollError] = useState<string | null>(null);
   const [barsError, setBarsError] = useState<{ key: string; message: string } | null>(null);
   const [barsRefreshError, setBarsRefreshError] = useState<{ key: string; message: string } | null>(null);
-  const stockRequestSequence = useRef(0);
-  const barsRequestSequence = useRef(0);
-  const macdRequestSequence = useRef(0);
-  const kdjRequestSequence = useRef(0);
-  const psyRequestSequence = useRef(0);
-  const dmiRequestSequence = useRef(0);
-  const bollRequestSequence = useRef(0);
-  const bbiBollRequestSequence = useRef(0);
   const summaryRequestSequence = useRef(0);
-  const barsRef = useRef<BarSeries | null>(null);
-  const loadedBarsKeyRef = useRef<string | null>(null);
-  const barsCacheRef = useRef(new Map<string, BarSeries>());
-  const macdCacheRef = useRef(new Map<string, MacdIndicator>());
-  const psyCacheRef = useRef(new Map<string, PsyIndicator>());
-  const dmiCacheRef = useRef(new Map<string, DmiIndicator>());
-  const bollCacheRef = useRef(new Map<string, BollIndicator>());
-  const bbiBollCacheRef = useRef(new Map<string, BbiBollIndicator>());
-  const activeBarsRequestKeyRef = useRef<string | null>(null);
+  const detailCacheRef = useRef(new Map<string, DetailCacheEntry>());
+  const detailInflightRef = useRef(new Map<string, DetailInflightEntry>());
+  const detailUpdateInflightRef = useRef(new Map<string, DetailUpdateInflightEntry>());
+  const detailSnapshotRef = useRef<StockDetailSnapshot | null>(null);
+  const latestQuoteRef = useRef<LatestQuoteState | null>(null);
   const selectedBarsKeyRef = useRef<string | null>(null);
-  const marketWasOpenRef = useRef(false);
+  const routeGenerationRef = useRef(0);
+  const idleHandleRef = useRef<number | null>(null);
+  const idleHandleIsNativeRef = useRef(false);
+  const prefetchGenerationRef = useRef(0);
   const mounted = useRef(true);
-  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(Boolean(market && code));
   const selectedBarsKey = market && code ? periodKey(market, code, selectedPeriod) : null;
   selectedBarsKeyRef.current = selectedBarsKey;
 
@@ -939,14 +980,12 @@ export function StockDetailPage() {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      stockRequestSequence.current += 1;
-      barsRequestSequence.current += 1;
-      macdRequestSequence.current += 1;
-      kdjRequestSequence.current += 1;
-      psyRequestSequence.current += 1;
-      dmiRequestSequence.current += 1;
-      bollRequestSequence.current += 1;
-      bbiBollRequestSequence.current += 1;
+      routeGenerationRef.current += 1;
+      prefetchGenerationRef.current += 1;
+      detailInflightRef.current.forEach(({ controller }) => controller.abort());
+      detailInflightRef.current.clear();
+      detailUpdateInflightRef.current.forEach(({ controller }) => controller.abort());
+      detailUpdateInflightRef.current.clear();
     };
   }, []);
 
@@ -954,37 +993,12 @@ export function StockDetailPage() {
     window.sessionStorage.setItem(BAND_OVERLAY_STORAGE_KEY, bandOverlay);
   }, [bandOverlay]);
 
-  const loadStock = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!market || !code) return;
-    const sequence = ++stockRequestSequence.current;
-    if (!silent) setStockLoading(true);
-    setStockError(null);
-    if (!silent) setStock(null);
-    try {
-      const nextStock = await marketApi.getStock(market, code, { signal });
-      if (mounted.current && sequence === stockRequestSequence.current) setStock(nextStock);
-    } catch (error) {
-      if (mounted.current && sequence === stockRequestSequence.current) {
-        if (isAbortError(error)) return;
-        if (!silent) setStock(null);
-        const message = readableError(error, "股票");
-        setStockError(silent ? `股票刷新失败：${message}` : message);
-      }
-    } finally {
-      if (!silent && mounted.current && sequence === stockRequestSequence.current) {
-        setStockLoading(false);
-      }
-    }
-  }, [code, market]);
-
   const loadMarketSummary = useCallback(async (signal?: AbortSignal) => {
     const sequence = ++summaryRequestSequence.current;
     try {
       const summary = await marketApi.getSummary({ signal });
       if (mounted.current && sequence === summaryRequestSequence.current) {
         setMarketSummary(summary);
-        marketWasOpenRef.current = summary.market_status === "open";
-        setAutoRefreshEnabled(summary.market_status === "open");
       }
       return summary;
     } catch (error) {
@@ -993,305 +1007,368 @@ export function StockDetailPage() {
     }
   }, []);
 
-  const loadMacd = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!market || !code) return;
-    const key = macdKey(market, code, selectedPeriod.period);
-    const cachedMacd = macdCacheRef.current.get(key);
-    const sequence = ++macdRequestSequence.current;
-    setMacdLoading(true);
+  const clearIndicatorErrors = useCallback(() => {
     setMacdError(null);
-    setMacd(cachedMacd ?? null);
-    try {
-      const nextMacd = await marketApi.getMacdIndicator(
-        market,
-        code,
-        selectedPeriod.period,
-        { signal },
-      );
-      if (mounted.current && sequence === macdRequestSequence.current) {
-        macdCacheRef.current.set(key, nextMacd);
-        setMacd(nextMacd);
-      }
-    } catch (error) {
-      if (mounted.current && sequence === macdRequestSequence.current) {
-        if (isAbortError(error)) return;
-        const prefix = silent ? "MACD 刷新失败" : "MACD 加载失败";
-        setMacdError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
-      }
-    } finally {
-      if (mounted.current && sequence === macdRequestSequence.current) {
-        setMacdLoading(false);
-      }
-    }
-  }, [code, market, selectedPeriod]);
-
-  const loadKdj = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!market || !code) return;
-    const sequence = ++kdjRequestSequence.current;
-    setKdjLoading(true);
     setKdjError(null);
-    try {
-      const nextKdj = await marketApi.getKdjIndicator(
-        market,
-        code,
-        selectedPeriod.period,
-        { signal },
-      );
-      if (mounted.current && sequence === kdjRequestSequence.current) {
-        setKdj(nextKdj);
-      }
-    } catch (error) {
-      if (mounted.current && sequence === kdjRequestSequence.current) {
-        if (isAbortError(error)) return;
-        const prefix = silent ? "KDJ 刷新失败" : "KDJ 加载失败";
-        setKdjError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
-      }
-    } finally {
-      if (mounted.current && sequence === kdjRequestSequence.current) {
-        setKdjLoading(false);
-      }
-    }
-  }, [code, market, selectedPeriod]);
-
-  const loadPsy = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!market || !code) return;
-    const key = macdKey(market, code, selectedPeriod.period);
-    const cached = psyCacheRef.current.get(key);
-    const sequence = ++psyRequestSequence.current;
-    setPsyLoading(true);
     setPsyError(null);
-    setPsy(cached ?? null);
-    try {
-      const next = await marketApi.getPsyIndicator(market, code, selectedPeriod.period, { signal });
-      if (mounted.current && sequence === psyRequestSequence.current) {
-        psyCacheRef.current.set(key, next);
-        setPsy(next);
-      }
-    } catch (error) {
-      if (mounted.current && sequence === psyRequestSequence.current) {
-        if (isAbortError(error)) return;
-        const prefix = silent ? "PSY 刷新失败" : "PSY 加载失败";
-        setPsyError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
-      }
-    } finally {
-      if (mounted.current && sequence === psyRequestSequence.current) setPsyLoading(false);
-    }
-  }, [code, market, selectedPeriod]);
-
-  const loadDmi = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!market || !code) return;
-    const key = macdKey(market, code, selectedPeriod.period);
-    const cached = dmiCacheRef.current.get(key);
-    const sequence = ++dmiRequestSequence.current;
-    setDmiLoading(true);
     setDmiError(null);
-    setDmi(cached ?? null);
-    try {
-      const next = await marketApi.getDmiIndicator(market, code, selectedPeriod.period, { signal });
-      if (mounted.current && sequence === dmiRequestSequence.current) {
-        dmiCacheRef.current.set(key, next);
-        setDmi(next);
-      }
-    } catch (error) {
-      if (mounted.current && sequence === dmiRequestSequence.current) {
-        if (isAbortError(error)) return;
-        const prefix = silent ? "DMI 刷新失败" : "DMI 加载失败";
-        setDmiError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
-      }
-    } finally {
-      if (mounted.current && sequence === dmiRequestSequence.current) setDmiLoading(false);
-    }
-  }, [code, market, selectedPeriod]);
-
-  const loadBoll = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!market || !code) return;
-    const key = macdKey(market, code, selectedPeriod.period);
-    const cached = bollCacheRef.current.get(key);
-    const sequence = ++bollRequestSequence.current;
-    setBollLoading(true);
     setBollError(null);
-    setBoll(cached ?? null);
-    try {
-      const next = await marketApi.getBollIndicator(market, code, selectedPeriod.period, { signal });
-      if (mounted.current && sequence === bollRequestSequence.current) {
-        bollCacheRef.current.set(key, next);
-        setBoll(next);
-      }
-    } catch (error) {
-      if (mounted.current && sequence === bollRequestSequence.current) {
-        if (isAbortError(error)) return;
-        const prefix = silent ? "BOLL 刷新失败" : "BOLL 加载失败";
-        setBollError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
-      }
-    } finally {
-      if (mounted.current && sequence === bollRequestSequence.current) setBollLoading(false);
-    }
-  }, [code, market, selectedPeriod]);
-
-  const loadBbiBoll = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!market || !code) return;
-    const key = macdKey(market, code, selectedPeriod.period);
-    const cached = bbiBollCacheRef.current.get(key);
-    const sequence = ++bbiBollRequestSequence.current;
-    setBbiBollLoading(true);
     setBbiBollError(null);
-    setBbiBoll(cached ?? null);
-    try {
-      const next = await marketApi.getBbiBollIndicator(market, code, selectedPeriod.period, { signal });
-      if (mounted.current && sequence === bbiBollRequestSequence.current) {
-        bbiBollCacheRef.current.set(key, next);
-        setBbiBoll(next);
-      }
-    } catch (error) {
-      if (mounted.current && sequence === bbiBollRequestSequence.current) {
-        if (isAbortError(error)) return;
-        const prefix = silent ? "BBIBOLL 刷新失败" : "BBIBOLL 加载失败";
-        setBbiBollError(error instanceof Error ? `${prefix}：${error.message}` : prefix);
-      }
-    } finally {
-      if (mounted.current && sequence === bbiBollRequestSequence.current) setBbiBollLoading(false);
-    }
-  }, [code, market, selectedPeriod]);
+  }, []);
 
-  const loadBars = useCallback(async (signal?: AbortSignal) => {
-    if (!market || !code) return;
-    const key = periodKey(market, code, selectedPeriod);
-    const cachedBars = barsCacheRef.current.get(key);
-    if (cachedBars) {
-      barsRef.current = cachedBars;
-      loadedBarsKeyRef.current = key;
-      setBars(cachedBars);
-      setLoadedBarsKey(key);
+  const synchronizeQuote = useCallback((stock: StockQuote, version: string | null) => {
+    const current = latestQuoteRef.current;
+    const candidateVersion = version ?? stock.captured_at;
+    if (!current || quoteVersionTime(candidateVersion) >= quoteVersionTime(current.version)) {
+      latestQuoteRef.current = { stock, version: candidateVersion };
     }
-    const keepsCurrentChart = loadedBarsKeyRef.current === key && barsRef.current !== null;
-    const sequence = ++barsRequestSequence.current;
-    activeBarsRequestKeyRef.current = key;
-    setBarsRefreshError((current) => current?.key === key ? null : current);
-    if (keepsCurrentChart) {
-      setBarsRefreshingKey(key);
+    const latest = latestQuoteRef.current ?? { stock, version: candidateVersion };
+    latestQuoteRef.current = latest;
+    detailCacheRef.current.forEach((entry, key) => {
+      detailCacheRef.current.set(key, {
+        snapshot: {
+          ...entry.snapshot,
+          stock: latest.stock,
+          versions: { ...entry.snapshot.versions, quote: latest.version },
+        },
+      });
+    });
+    return latest;
+  }, []);
+
+  const normalizeSnapshotQuote = useCallback((next: StockDetailSnapshot) => {
+    const latest = synchronizeQuote(next.stock, next.versions.quote);
+    return {
+      ...next,
+      stock: latest.stock,
+      versions: { ...next.versions, quote: latest.version },
+    };
+  }, [synchronizeQuote]);
+
+  const applyDetailSnapshot = useCallback((key: string, next: StockDetailSnapshot) => {
+    const normalized = normalizeSnapshotQuote(next);
+    const cached = detailCacheRef.current.get(key);
+    if (cached) detailCacheRef.current.set(key, { snapshot: normalized });
+    detailSnapshotRef.current = normalized;
+    setDetailSnapshot(normalized);
+    setDisplayedBarsKey(key);
+    setStockError(null);
+    setBarsError(null);
+    setBarsRefreshError(null);
+    clearIndicatorErrors();
+  }, [clearIndicatorErrors, normalizeSnapshotQuote]);
+
+  const requestDetail = useCallback((
+    option: PeriodOption,
+    intent: "active" | "prefetch",
+  ) => {
+    if (!market || !code) return Promise.reject(new Error("股票参数无效"));
+    const key = periodKey(market, code, option);
+    const currentInflight = detailInflightRef.current.get(key);
+    if (currentInflight) return currentInflight.promise;
+    const generation = routeGenerationRef.current;
+    const controller = new AbortController();
+    const promise = marketApi.getStockDetail({
+      market,
+      code,
+      period: option.period,
+      range: option.range,
+      adjustment: option.adjustment,
+    }, { intent, signal: controller.signal }).then((next) => {
+      if (!mounted.current || generation !== routeGenerationRef.current) return next;
+      const normalized = normalizeSnapshotQuote(next);
+      detailCacheRef.current.set(key, { snapshot: normalized });
+      return normalized;
+    }).finally(() => {
+      const entry = detailInflightRef.current.get(key);
+      if (entry?.promise === promise) detailInflightRef.current.delete(key);
+    });
+    detailInflightRef.current.set(key, { promise, controller, intent });
+    return promise;
+  }, [code, market, normalizeSnapshotQuote]);
+
+  const mergeUpdateIntoCache = useCallback((key: string, update: StockDetailUpdate) => {
+    const current = detailCacheRef.current.get(key);
+    if (!current || isOlderDetailUpdate(current.snapshot, update)) return current?.snapshot ?? null;
+    if (isUnchangedDetailUpdate(current.snapshot, update)) return current.snapshot;
+    const latestQuote = synchronizeQuote(
+      update.stock ?? current.snapshot.stock,
+      update.versions.quote,
+    );
+    const refreshedCurrent = detailCacheRef.current.get(key);
+    if (!refreshedCurrent) return null;
+    const merged = mergeDetailUpdate(refreshedCurrent.snapshot, {
+      ...update,
+      stock: latestQuote.stock,
+      versions: { ...update.versions, quote: latestQuote.version },
+    });
+    detailCacheRef.current.set(key, { snapshot: merged });
+    return merged;
+  }, [synchronizeQuote]);
+
+  const promotePeriod = useCallback((option: PeriodOption, key: string) => {
+    if (!market || !code) return Promise.resolve();
+    const currentInflight = detailUpdateInflightRef.current.get(key);
+    if (currentInflight) return currentInflight.promise;
+    const cached = detailCacheRef.current.get(key);
+    if (!cached) return Promise.resolve();
+    const generation = routeGenerationRef.current;
+    const controller = new AbortController();
+    const promise = marketApi.getStockDetailUpdates({
+      market,
+      code,
+      period: option.period,
+      range: option.range,
+      adjustment: option.adjustment,
+    }, cached.snapshot.versions, { signal: controller.signal }).then((update) => {
+      if (!mounted.current || generation !== routeGenerationRef.current) return;
+      const previous = detailCacheRef.current.get(key)?.snapshot;
+      const merged = mergeUpdateIntoCache(key, update);
+      if (selectedBarsKeyRef.current === key) {
+        if (merged && merged !== previous) applyDetailSnapshot(key, merged);
+      }
+    }).catch((error) => {
+      if (isAbortError(error) || !mounted.current || selectedBarsKeyRef.current !== key) return;
+      setBarsRefreshError({
+        key,
+        message: `自动刷新失败：${error instanceof Error ? error.message : "未知错误"}`,
+      });
+    }).finally(() => {
+      const entry = detailUpdateInflightRef.current.get(key);
+      if (entry?.promise === promise) detailUpdateInflightRef.current.delete(key);
+    });
+    detailUpdateInflightRef.current.set(key, { promise, controller });
+    return promise;
+  }, [applyDetailSnapshot, code, market, mergeUpdateIntoCache]);
+
+  const cancelIdleWork = useCallback(() => {
+    if (idleHandleRef.current === null) return;
+    const idleWindow = window as Window & {
+      cancelIdleCallback?: (handle: number) => void;
+      requestIdleCallback?: (callback: IdleRequestCallback) => number;
+    };
+    if (idleHandleIsNativeRef.current && idleWindow.cancelIdleCallback) {
+      idleWindow.cancelIdleCallback(idleHandleRef.current);
     } else {
-      setBarsLoadingKey(key);
-      setBarsError((current) => current?.key === key ? null : current);
+      window.clearTimeout(idleHandleRef.current);
     }
-    try {
-      const nextBars = await marketApi.getBars({
-        market,
-        code,
-        period: selectedPeriod.period,
-        range: selectedPeriod.range,
-        adjustment: selectedPeriod.adjustment,
-      }, { signal });
-      if (mounted.current && sequence === barsRequestSequence.current) {
-        barsCacheRef.current.set(key, nextBars);
-        barsRef.current = nextBars;
-        loadedBarsKeyRef.current = key;
-        setBars(nextBars);
-        setLoadedBarsKey(key);
-        setBarsError(null);
-        setBarsRefreshError(null);
+    idleHandleRef.current = null;
+  }, []);
+
+  const scheduleIdleWork = useCallback((work: () => void) => {
+    cancelIdleWork();
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: IdleRequestCallback) => number;
+    };
+    if (idleWindow.requestIdleCallback) {
+      idleHandleIsNativeRef.current = true;
+      idleHandleRef.current = idleWindow.requestIdleCallback(() => {
+        idleHandleRef.current = null;
+        work();
+      });
+    } else {
+      idleHandleIsNativeRef.current = false;
+      idleHandleRef.current = window.setTimeout(() => {
+        idleHandleRef.current = null;
+        work();
+      }, 250);
+    }
+  }, [cancelIdleWork]);
+
+  const startPrefetch = useCallback((routeGeneration: number) => {
+    const prefetchGeneration = ++prefetchGenerationRef.current;
+    const queue: PeriodOption[] = [PERIODS[6], PERIODS[4], PERIODS[3], PERIODS[2], PERIODS[5]];
+    let cursor = 0;
+    const scheduleNext = () => {
+      if (
+        !mounted.current
+        || routeGeneration !== routeGenerationRef.current
+        || prefetchGeneration !== prefetchGenerationRef.current
+        || !market
+        || !code
+      ) return;
+      let option: PeriodOption | undefined;
+      while (cursor < queue.length && !option) {
+        const candidate = queue[cursor++];
+        const key = periodKey(market, code, candidate);
+        if (!detailCacheRef.current.has(key)) option = candidate;
       }
-    } catch (error) {
-      if (mounted.current && sequence === barsRequestSequence.current) {
-        if (isAbortError(error)) return;
-        const message = readableError(error, "K 线");
-        if (keepsCurrentChart) {
-          setBarsRefreshError({ key, message: `刷新失败：${message}` });
-        } else {
-          setBarsError({ key, message });
-        }
+      if (!option) return;
+      scheduleIdleWork(() => {
+        void requestDetail(option!, "prefetch")
+          .catch(() => undefined)
+          .finally(scheduleNext);
+      });
+    };
+    scheduleNext();
+  }, [code, market, requestDetail, scheduleIdleWork]);
+
+  const activatePeriod = useCallback((option: PeriodOption, force = false) => {
+    if (!market || !code) return;
+    const key = periodKey(market, code, option);
+    selectedBarsKeyRef.current = key;
+    setSelectedPeriod(option as (typeof PERIODS)[number]);
+    setBarsError((current) => current?.key === key ? null : current);
+    setBarsRefreshError((current) => current?.key === key ? null : current);
+    clearIndicatorErrors();
+    const cached = force ? undefined : detailCacheRef.current.get(key);
+    if (cached) {
+      applyDetailSnapshot(key, cached.snapshot);
+      setBarsLoadingKey(null);
+      setBarsRefreshingKey(null);
+      void promotePeriod(option, key);
+      return;
+    }
+    const reusingPrefetch = detailInflightRef.current.get(key)?.intent === "prefetch";
+    const generation = routeGenerationRef.current;
+    const keepsCurrentChart = detailSnapshotRef.current !== null;
+    if (keepsCurrentChart) setBarsRefreshingKey(key);
+    else setBarsLoadingKey(key);
+    void requestDetail(option, "active").then((next) => {
+      if (
+        !mounted.current
+        || generation !== routeGenerationRef.current
+        || selectedBarsKeyRef.current !== key
+      ) return;
+      applyDetailSnapshot(key, next);
+      if (reusingPrefetch) void promotePeriod(option, key);
+      if (!keepsCurrentChart) startPrefetch(generation);
+    }).catch((error) => {
+      if (
+        isAbortError(error)
+        || !mounted.current
+        || generation !== routeGenerationRef.current
+        || selectedBarsKeyRef.current !== key
+      ) return;
+      const message = readableError(error, "K 线");
+      if (keepsCurrentChart) {
+        setBarsRefreshError({ key, message: `刷新失败：${message}` });
+      } else {
+        setStockError(readableError(error, "股票"));
+        setBarsError({ key, message });
       }
-    } finally {
-      if (mounted.current && sequence === barsRequestSequence.current) {
+    }).finally(() => {
+      if (mounted.current && generation === routeGenerationRef.current) {
         setBarsLoadingKey((current) => current === key ? null : current);
         setBarsRefreshingKey((current) => current === key ? null : current);
-        if (activeBarsRequestKeyRef.current === key) activeBarsRequestKeyRef.current = null;
       }
-    }
-  }, [code, market, selectedPeriod]);
+    });
+  }, [applyDetailSnapshot, clearIndicatorErrors, code, market, promotePeriod, requestDetail, startPrefetch]);
+
+  const loadStock = useCallback(() => {
+    activatePeriod(selectedPeriod, true);
+  }, [activatePeriod, selectedPeriod]);
+
+  const loadBars = useCallback(() => {
+    activatePeriod(selectedPeriod, true);
+  }, [activatePeriod, selectedPeriod]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadStock(controller.signal);
-    void loadMarketSummary(controller.signal);
-    return () => controller.abort();
-  }, [loadMarketSummary, loadStock]);
+    cancelIdleWork();
+    prefetchGenerationRef.current += 1;
+    detailInflightRef.current.forEach(({ controller }) => controller.abort());
+    detailInflightRef.current.clear();
+    detailUpdateInflightRef.current.forEach(({ controller }) => controller.abort());
+    detailUpdateInflightRef.current.clear();
+    detailCacheRef.current.clear();
+    latestQuoteRef.current = null;
+    const generation = ++routeGenerationRef.current;
+    detailSnapshotRef.current = null;
+    setDetailSnapshot(null);
+    setDisplayedBarsKey(null);
+    setStockError(null);
+    setBarsError(null);
+    setBarsRefreshError(null);
+    clearIndicatorErrors();
+    setSelectedPeriod(DEFAULT_PERIOD);
+    if (!market || !code) return;
+    const key = periodKey(market, code, DEFAULT_PERIOD);
+    selectedBarsKeyRef.current = key;
+    setBarsLoadingKey(key);
+    const summaryController = new AbortController();
+    void loadMarketSummary(summaryController.signal);
+    void requestDetail(DEFAULT_PERIOD, "active").then((next) => {
+      if (
+        !mounted.current
+        || generation !== routeGenerationRef.current
+        || selectedBarsKeyRef.current !== key
+      ) return;
+      applyDetailSnapshot(key, next);
+      startPrefetch(generation);
+    }).catch((error) => {
+      if (isAbortError(error) || !mounted.current || generation !== routeGenerationRef.current) return;
+      setStockError(readableError(error, "股票"));
+      setBarsError({ key, message: readableError(error, "K 线") });
+    }).finally(() => {
+      if (mounted.current && generation === routeGenerationRef.current) {
+        setBarsLoadingKey((current) => current === key ? null : current);
+      }
+    });
+    return () => {
+      summaryController.abort();
+      cancelIdleWork();
+      prefetchGenerationRef.current += 1;
+      detailInflightRef.current.forEach(({ controller }) => controller.abort());
+      detailInflightRef.current.clear();
+      detailUpdateInflightRef.current.forEach(({ controller }) => controller.abort());
+      detailUpdateInflightRef.current.clear();
+    };
+  }, [applyDetailSnapshot, cancelIdleWork, clearIndicatorErrors, code, loadMarketSummary, market, requestDetail, startPrefetch]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadMacd(controller.signal);
-    return () => controller.abort();
-  }, [loadMacd]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadKdj(controller.signal);
-    return () => controller.abort();
-  }, [loadKdj]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadPsy(controller.signal);
-    return () => controller.abort();
-  }, [loadPsy]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadDmi(controller.signal);
-    return () => controller.abort();
-  }, [loadDmi]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadBoll(controller.signal);
-    void loadBbiBoll(controller.signal);
-    return () => controller.abort();
-  }, [loadBbiBoll, loadBoll]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadBars(controller.signal);
-    return () => controller.abort();
-  }, [loadBars]);
-
-  const pollIndicators = useCallback(async (signal: AbortSignal) => {
+  const pollDetail = useCallback(async (signal: AbortSignal) => {
+    if (!market || !code) return;
     const key = selectedBarsKeyRef.current;
-    if (!key || activeBarsRequestKeyRef.current === key) return;
+    if (!key) return;
+    const generation = routeGenerationRef.current;
+    const cached = detailCacheRef.current.get(key);
+    if (!cached) return;
+    const option = PERIODS.find((candidate) => periodKey(market, code, candidate) === key);
+    if (!option) return;
     try {
-      const summary = await marketApi.getSummary({ signal });
-      if (!mounted.current || selectedBarsKeyRef.current !== key) return;
-      const wasOpen = marketWasOpenRef.current;
-      const isOpen = summary.market_status === "open";
-      marketWasOpenRef.current = isOpen;
-      setMarketSummary(summary);
-      setBarsRefreshError((current) => current?.key === key ? null : current);
-      if ((isOpen || wasOpen) && activeBarsRequestKeyRef.current !== key) {
-        await Promise.all([
-          loadStock(signal, true),
-          loadBars(signal),
-          loadMacd(signal, true),
-          loadKdj(signal, true),
-          loadPsy(signal, true),
-          loadDmi(signal, true),
-          loadBoll(signal, true),
-          loadBbiBoll(signal, true),
-        ]);
+      const update = await marketApi.getStockDetailUpdates({
+        market,
+        code,
+        period: option.period,
+        range: option.range,
+        adjustment: option.adjustment,
+      }, cached.snapshot.versions, { signal });
+      if (!mounted.current || generation !== routeGenerationRef.current) return;
+      const previous = detailCacheRef.current.get(key)?.snapshot;
+      const merged = mergeUpdateIntoCache(key, update);
+      if (selectedBarsKeyRef.current === key) {
+        setBarsRefreshError((current) => current?.key === key ? null : current);
+        if (merged && merged !== previous) applyDetailSnapshot(key, merged);
       }
-      if (!isOpen) setAutoRefreshEnabled(false);
     } catch (error) {
-      if (isAbortError(error)) return;
-      if (mounted.current && selectedBarsKeyRef.current === key) {
-        setBarsRefreshError({
-          key,
-          message: `自动刷新状态检查失败：${error instanceof Error ? error.message : "未知错误"}`,
-        });
-      }
+      if (isAbortError(error) || !mounted.current || selectedBarsKeyRef.current !== key) return;
+      setBarsRefreshError({
+        key,
+        message: `自动刷新失败：${error instanceof Error ? error.message : "未知错误"}`,
+      });
     }
-  }, [loadBars, loadBbiBoll, loadBoll, loadDmi, loadKdj, loadMacd, loadPsy, loadStock]);
+  }, [applyDetailSnapshot, code, market, mergeUpdateIntoCache]);
 
-  usePolling(pollIndicators, 60_000, {
-    enabled: autoRefreshEnabled,
+  usePolling(pollDetail, 60_000, {
+    enabled: Boolean(market && code),
     immediate: false,
   });
+
+  const stock = detailSnapshot?.stock ?? null;
+  const bars = detailSnapshot?.bars ?? null;
+  const macd = detailSnapshot?.indicators.macd ?? null;
+  const kdj = detailSnapshot?.indicators.kdj ?? null;
+  const psy = detailSnapshot?.indicators.psy ?? null;
+  const dmi = detailSnapshot?.indicators.dmi ?? null;
+  const boll = detailSnapshot?.indicators.boll ?? null;
+  const bbiBoll = detailSnapshot?.indicators.bbiboll ?? null;
+  const stockLoading = !detailSnapshot && barsLoadingKey === selectedBarsKey;
+  const indicatorLoading = !detailSnapshot && barsLoadingKey === selectedBarsKey;
+  const macdLoading = indicatorLoading;
+  const kdjLoading = indicatorLoading;
+  const psyLoading = indicatorLoading;
+  const dmiLoading = indicatorLoading;
+  const bollLoading = indicatorLoading;
+  const bbiBollLoading = indicatorLoading;
 
   if (!market || !code) {
     return (
@@ -1314,35 +1391,49 @@ export function StockDetailPage() {
     : marketSummary?.market_status === "closed"
       ? { label: "闭市（已收盘）", className: "is-closed" }
       : { label: "市场状态确认中", className: "is-pending" };
-  const visibleBars = loadedBarsKey === selectedBarsKey ? bars : null;
+  const renderedPeriod = market && displayedBarsKey
+    ? PERIODS.find((option) => periodKey(market, code, option) === displayedBarsKey) ?? selectedPeriod
+    : selectedPeriod;
+  const visibleBars = bars;
   const matchingBarsError = barsError?.key === selectedBarsKey ? barsError.message : null;
   const matchingRefreshError = barsRefreshError?.key === selectedBarsKey
     ? barsRefreshError.message
     : null;
   const barsLoading = barsLoadingKey === selectedBarsKey
     || (!visibleBars && !matchingBarsError);
-  const barsRefreshing = barsRefreshingKey === selectedBarsKey;
+  const barsRefreshing = barsRefreshingKey === selectedBarsKey
+    || detailSnapshot?.status.bars === "refreshing";
+  const indicatorsAreRefreshing = detailSnapshot?.status.indicators === "refreshing";
+  const indicatorSourceIsLagging = Boolean(
+    detailSnapshot
+    && detailSnapshot.versions.indicator_source_bar < detailSnapshot.versions.bar,
+  );
+  const indicatorRefreshLabel = indicatorsAreRefreshing
+    ? "正在更新"
+    : indicatorSourceIsLagging
+      ? "来源延迟"
+      : null;
   const latestBar = visibleBars?.items.at(-1);
   const latestDailyBar = visibleBars?.period === "1d" ? latestBar : undefined;
   const quoteOpenPrice = stock?.open_price ?? latestDailyBar?.open_price ?? null;
   const quoteHighPrice = stock?.high_price ?? latestDailyBar?.high_price ?? null;
   const quoteLowPrice = stock?.low_price ?? latestDailyBar?.low_price ?? null;
-  const matchingMacd = macd?.period === selectedPeriod.period ? macd : null;
+  const matchingMacd = macd?.period === visibleBars?.period ? macd : null;
   const chartMacd = visibleBars && matchingMacd?.period === visibleBars.period ? matchingMacd : null;
   const macdSummary = matchingMacd?.summary;
-  const matchingKdj = kdj?.period === selectedPeriod.period ? kdj : null;
+  const matchingKdj = kdj?.period === visibleBars?.period ? kdj : null;
   const chartKdj = visibleBars && matchingKdj?.period === visibleBars.period ? matchingKdj : null;
   const kdjSummary = matchingKdj?.summary;
-  const matchingPsy = psy?.period === selectedPeriod.period ? psy : null;
+  const matchingPsy = psy?.period === visibleBars?.period ? psy : null;
   const chartPsy = visibleBars && matchingPsy?.period === visibleBars.period ? matchingPsy : null;
   const psySummary = matchingPsy?.summary;
-  const matchingDmi = dmi?.period === selectedPeriod.period ? dmi : null;
+  const matchingDmi = dmi?.period === visibleBars?.period ? dmi : null;
   const chartDmi = visibleBars && matchingDmi?.period === visibleBars.period ? matchingDmi : null;
   const dmiSummary = matchingDmi?.summary;
-  const matchingBoll = boll?.period === selectedPeriod.period ? boll : null;
+  const matchingBoll = boll?.period === visibleBars?.period ? boll : null;
   const chartBoll = visibleBars && matchingBoll?.period === visibleBars.period ? matchingBoll : null;
   const bollSummary = matchingBoll?.summary;
-  const matchingBbiBoll = bbiBoll?.period === selectedPeriod.period ? bbiBoll : null;
+  const matchingBbiBoll = bbiBoll?.period === visibleBars?.period ? bbiBoll : null;
   const chartBbiBoll = visibleBars && matchingBbiBoll?.period === visibleBars.period ? matchingBbiBoll : null;
   const bbiBollSummary = matchingBbiBoll?.summary;
   const macdSignalIsRecent = macdSummary?.signal_type !== "none"
@@ -1371,11 +1462,11 @@ export function StockDetailPage() {
   const kdjZone = kdjZoneLabel(kdjSummary?.current_zone);
   const psySignal = psySignalIsRecent ? psySignalLabel(psySummary?.signal_type) : null;
   const dmiTags = dmiTagsFor(matchingDmi, psySummary);
-  const keyInsight = keyInsightFor(selectedPeriod, macdSummary, kdjSummary);
+  const keyInsight = keyInsightFor(renderedPeriod, macdSummary, kdjSummary);
   const kdjSignalZone = kdjSignalIsRecent
     ? kdjSignalZoneLabel(kdjSummary?.signal_zone)
     : null;
-  const recentMacdDivergences = selectedPeriod.period === "1d"
+  const recentMacdDivergences = renderedPeriod.period === "1d"
     ? [...(matchingMacd?.divergences ?? [])]
         .filter((divergence) => isRecentIndicatorEvent(divergence.recent_days))
         .sort((left, right) => right.pivot_time.localeCompare(left.pivot_time))
@@ -1456,13 +1547,7 @@ export function StockDetailPage() {
                 key={option.label}
                 aria-pressed={selectedPeriod.label === option.label}
                 onClick={() => {
-	                  setBarsRefreshError(null);
-	                  setMacdError(null);
-	                  setKdjError(null);
-	                  setPsyError(null);
-	                  setBollError(null);
-                  setBbiBollError(null);
-                  setSelectedPeriod(option);
+                  activatePeriod(option);
                 }}
               >
                 {option.label}
@@ -1540,10 +1625,10 @@ export function StockDetailPage() {
         <article className="indicator-card">
           <header>
             <div>
-              <h2>MACD 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+              <h2>MACD 指标 · {indicatorPeriodLabel(renderedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${macdSummary?.quality ?? "pending"}`}>
-              {macdQualityLabel(macdSummary?.quality)}
+              {indicatorRefreshLabel ?? macdQualityLabel(macdSummary?.quality)}
             </strong>
           </header>
 
@@ -1601,10 +1686,10 @@ export function StockDetailPage() {
 	        <article className="indicator-card kdj-card">
 	          <header>
 	            <div>
-	              <h2>KDJ 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+	              <h2>KDJ 指标 · {indicatorPeriodLabel(renderedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${kdjSummary?.quality ?? "pending"}`}>
-              {kdjQualityLabel(kdjSummary?.quality)}
+              {indicatorRefreshLabel ?? kdjQualityLabel(kdjSummary?.quality)}
             </strong>
           </header>
 
@@ -1664,10 +1749,10 @@ export function StockDetailPage() {
 	        <article className="indicator-card boll-card">
           <header>
             <div>
-              <h2>BOLL 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+              <h2>BOLL 指标 · {indicatorPeriodLabel(renderedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${bollSummary?.quality ?? "pending"}`}>
-              {macdQualityLabel(bollSummary?.quality)}
+              {indicatorRefreshLabel ?? macdQualityLabel(bollSummary?.quality)}
             </strong>
           </header>
           {bollLoading && !matchingBoll ? (
@@ -1719,10 +1804,10 @@ export function StockDetailPage() {
         <article className="indicator-card bbiboll-card">
           <header>
             <div>
-              <h2>BBIBOLL 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+              <h2>BBIBOLL 指标 · {indicatorPeriodLabel(renderedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${bbiBollSummary?.quality ?? "pending"}`}>
-              {macdQualityLabel(bbiBollSummary?.quality)}
+              {indicatorRefreshLabel ?? macdQualityLabel(bbiBollSummary?.quality)}
             </strong>
           </header>
           {bbiBollLoading && !matchingBbiBoll ? (
@@ -1788,10 +1873,10 @@ export function StockDetailPage() {
         <article className="indicator-card psy-card">
           <header>
             <div>
-              <h2>PSY 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+              <h2>PSY 指标 · {indicatorPeriodLabel(renderedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${psySummary?.quality ?? "pending"}`}>
-              {psyQualityLabel(psySummary?.quality)}
+              {indicatorRefreshLabel ?? psyQualityLabel(psySummary?.quality)}
             </strong>
           </header>
 
@@ -1820,10 +1905,10 @@ export function StockDetailPage() {
         <article className="indicator-card dmi-card">
           <header>
             <div>
-              <h2>DMI 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+              <h2>DMI 指标 · {indicatorPeriodLabel(renderedPeriod)}</h2>
             </div>
             <strong className={`indicator-quality ${dmiSummary?.quality ?? "pending"}`}>
-              {dmiQualityLabel(dmiSummary?.quality)}
+              {indicatorRefreshLabel ?? dmiQualityLabel(dmiSummary?.quality)}
             </strong>
           </header>
 

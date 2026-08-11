@@ -265,3 +265,48 @@ test("DMI 指标接口携带指定周期", async () => {
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
 });
+
+test("详情聚合接口携带周期范围复权和 active 意图", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({})));
+  vi.stubGlobal("fetch", fetchMock);
+
+  await marketApi.getStockDetail({
+    market: "SH",
+    code: "600519",
+    period: "30m",
+    range: "60d",
+    adjustment: "qfq",
+  }, { intent: "active" });
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/stocks/SH/600519/detail?period=30m&range=60d&adjustment=qfq&intent=active",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
+test("详情增量接口携带客户端持有的三个版本", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({})));
+  vi.stubGlobal("fetch", fetchMock);
+
+  await marketApi.getStockDetailUpdates({
+    market: "SZ",
+    code: "000001",
+    period: "5m",
+    range: "60d",
+    adjustment: "qfq",
+  }, {
+    quote: "2026-08-11T14:30:00+08:00",
+    bar: 8,
+    indicator: 5,
+    indicator_source_bar: 7,
+  });
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining("/api/stocks/SZ/000001/detail/updates?"),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining("quote_version=2026-08-11T14%3A30%3A00%2B08%3A00&bar_version=8&indicator_version=5"),
+    expect.any(Object),
+  );
+});
