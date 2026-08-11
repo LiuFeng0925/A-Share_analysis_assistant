@@ -172,8 +172,8 @@ async def test_today_bars_return_one_minute_semantics(app_with_fixture_data):
     assert body["last_updated_at"].endswith("+08:00")
     assert body["items"][0]["bar_time"].endswith("+08:00")
     assert body["items"][0]["acquired_at"].endswith("+08:00")
-    assert body["items"][0]["quality_status"] == "partial"
-    assert body["items"][0]["is_complete"] is False
+    assert body["items"][0]["quality_status"] == "ok"
+    assert body["items"][0]["is_complete"] is True
 
 
 async def test_today_one_minute_bars_default_to_unadjusted(app_with_fixture_data):

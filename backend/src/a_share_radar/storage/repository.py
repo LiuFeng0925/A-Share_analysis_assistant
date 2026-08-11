@@ -173,6 +173,15 @@ class BarIngestionAudit:
     status: str
 
 
+@dataclass(frozen=True, slots=True)
+class _PreparedBar:
+    bar_time: datetime
+    is_complete: bool
+    content_values: tuple[object, ...]
+    write_values: tuple[object, ...]
+    acquisition_update_values: tuple[object, ...]
+
+
 SORT_COLUMNS = {
     "code": "s.code",
     "latest_price": "q.latest_price",
@@ -896,23 +905,32 @@ class MarketRepository:
         self,
         connection,
         key: BarSeriesKey,
-        serialized: dict[datetime, Bar],
+        serialized: dict[datetime, _PreparedBar],
         refreshed_at: datetime,
         *,
         update_unchanged_acquired_at: bool = False,
     ) -> BarSeriesState:
         previous = self._load_bar_series_state(connection, key)
         existing_by_time = self._load_existing_bar_values(connection, key, list(serialized))
+        protected_times = {
+            bar_time
+            for bar_time, prepared in serialized.items()
+            if (existing := existing_by_time.get(bar_time)) is not None
+            and existing[7]
+            and not prepared.is_complete
+        }
         changed = [
-            bar
-            for bar_time, bar in serialized.items()
-            if self._bar_content_values(bar) != existing_by_time.get(bar_time)
+            prepared
+            for bar_time, prepared in serialized.items()
+            if bar_time not in protected_times
+            and prepared.content_values != existing_by_time.get(bar_time)
         ]
         unchanged = [
-            bar
-            for bar_time, bar in serialized.items()
-            if bar_time in existing_by_time
-            and self._bar_content_values(bar) == existing_by_time[bar_time]
+            prepared
+            for bar_time, prepared in serialized.items()
+            if bar_time not in protected_times
+            and bar_time in existing_by_time
+            and prepared.content_values == existing_by_time[bar_time]
         ]
         version = (previous.bar_version if previous is not None else 0) + bool(changed)
         if changed:
@@ -937,7 +955,7 @@ class MarketRepository:
                   quality_status = EXCLUDED.quality_status,
                   updated_version = EXCLUDED.updated_version
                 """,
-                [self._bar_commit_values(bar, version) for bar in changed],
+                [prepared.write_values + (version,) for prepared in changed],
             )
         if update_unchanged_acquired_at and unchanged:
             connection.executemany(
@@ -946,17 +964,7 @@ class MarketRepository:
                 WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                   AND bar_time = ?
                 """,
-                [
-                    (
-                        bar.acquired_at,
-                        bar.market.value,
-                        bar.code,
-                        bar.period,
-                        bar.adjustment,
-                        bar.bar_time,
-                    )
-                    for bar in unchanged
-                ],
+                [prepared.acquisition_update_values for prepared in unchanged],
             )
         completed_at, current_at, quality_status = self._bar_series_summary(connection, key)
         connection.execute(
@@ -1063,10 +1071,10 @@ class MarketRepository:
     @classmethod
     def _serialize_bar_commit(
         cls, key: BarSeriesKey, bars: Sequence[Bar]
-    ) -> dict[datetime, Bar]:
+    ) -> dict[datetime, _PreparedBar]:
         if not key.code or not key.period or not key.adjustment:
             raise ValueError("K 线序列键不能为空")
-        serialized: dict[datetime, Bar] = {}
+        serialized: dict[datetime, _PreparedBar] = {}
         for bar in bars:
             if cls._key_values(key) != (
                 bar.market.value,
@@ -1075,22 +1083,43 @@ class MarketRepository:
                 bar.adjustment,
             ):
                 raise ValueError("提交的 K 线必须属于同一序列键")
-            serialized[bar.bar_time] = bar
+            content_values = (
+                bar.open_price,
+                bar.high_price,
+                bar.low_price,
+                bar.close_price,
+                bar.volume,
+                bar.amount,
+                bar.source,
+                bar.is_complete,
+                bar.quality_status.value,
+            )
+            serialized[bar.bar_time] = _PreparedBar(
+                bar_time=bar.bar_time,
+                is_complete=bar.is_complete,
+                content_values=content_values,
+                write_values=(
+                    bar.market.value,
+                    bar.code,
+                    bar.period,
+                    bar.adjustment,
+                    bar.bar_time,
+                    *content_values[:6],
+                    bar.source,
+                    bar.is_complete,
+                    bar.acquired_at,
+                    bar.quality_status.value,
+                ),
+                acquisition_update_values=(
+                    bar.acquired_at,
+                    bar.market.value,
+                    bar.code,
+                    bar.period,
+                    bar.adjustment,
+                    bar.bar_time,
+                ),
+            )
         return serialized
-
-    @staticmethod
-    def _bar_content_values(bar: Bar) -> tuple[object, ...]:
-        return (
-            bar.open_price,
-            bar.high_price,
-            bar.low_price,
-            bar.close_price,
-            bar.volume,
-            bar.amount,
-            bar.source,
-            bar.is_complete,
-            bar.quality_status.value,
-        )
 
     @staticmethod
     def _bar_from_row(row: tuple[object, ...]) -> Bar:
@@ -1112,21 +1141,6 @@ class MarketRepository:
             quality_status=QualityStatus(row[14]),
         )
 
-    @classmethod
-    def _bar_commit_values(cls, bar: Bar, version: int) -> tuple[object, ...]:
-        return (
-            bar.market.value,
-            bar.code,
-            bar.period,
-            bar.adjustment,
-            bar.bar_time,
-            *cls._bar_content_values(bar)[:6],
-            bar.source,
-            bar.is_complete,
-            bar.acquired_at,
-            bar.quality_status.value,
-            version,
-        )
 
     def _load_existing_bar_values(
         self, connection, key: BarSeriesKey, bar_times: list[datetime]

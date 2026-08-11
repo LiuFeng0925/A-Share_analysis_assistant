@@ -139,6 +139,61 @@ def test_legacy_upsert_bars_updates_acquisition_time_without_bumping_version(
     assert saved == [refreshed]
 
 
+def test_incomplete_bar_cannot_replace_completed_bar_but_completed_correction_can(
+    repository, fake_source
+):
+    completed = fake_source.bar_rows[0]
+    key = BarSeriesKey(
+        completed.market,
+        completed.code,
+        completed.period,
+        completed.adjustment,
+    )
+    first = repository.commit_bars(key, [completed], refreshed_at=completed.acquired_at)
+    incomplete = replace(
+        completed,
+        close_price=completed.close_price + 1,
+        is_complete=False,
+        quality_status=QualityStatus.PARTIAL,
+        acquired_at=completed.acquired_at + timedelta(minutes=1),
+    )
+
+    ignored = repository.commit_bars(
+        key, [incomplete], refreshed_at=incomplete.acquired_at
+    )
+    repository.upsert_bars([incomplete])
+    stored_after_incomplete = repository.get_bars(
+        completed.market,
+        completed.code,
+        completed.period,
+        completed.bar_time,
+        completed.bar_time,
+        completed.adjustment,
+    )
+    corrected = replace(
+        completed,
+        close_price=completed.close_price + 2,
+        acquired_at=completed.acquired_at + timedelta(minutes=2),
+    )
+
+    updated = repository.commit_bars(
+        key, [corrected], refreshed_at=corrected.acquired_at
+    )
+
+    assert first.bar_version == 1
+    assert ignored.bar_version == 1
+    assert stored_after_incomplete == [completed]
+    assert updated.bar_version == 2
+    assert repository.get_bars(
+        completed.market,
+        completed.code,
+        completed.period,
+        completed.bar_time,
+        completed.bar_time,
+        completed.adjustment,
+    ) == [corrected]
+
+
 def test_indicator_bundle_tracks_source_version_and_refresh_lifecycle(
     repository, fake_source
 ):
