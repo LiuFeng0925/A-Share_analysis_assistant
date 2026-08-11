@@ -33,15 +33,19 @@
 4. 增加 60 秒版本增量、动态柱覆盖、新柱追加、`replace_all`、指标滞后与失败保留测试，再实现增量合并。
 5. 增加切周期返回恢复缩放视窗测试，先确认默认重置视窗的失败，再实现按序列身份保存视窗。
 6. 将旧的八路请求与闭市停止轮询测试迁移到聚合/增量契约。
-7. 独立审查后补充三项 RED：旧周期缓存导致报价回退、预取点击未登记 active、同周期新增柱导致默认缩放百分比漂移；分别以共享最新报价、轻量增量激活和固定同周期视窗修复并转绿。
+7. 独立审查后补充三项 RED：旧周期缓存导致报价回退、预取点击未登记 active、同周期新增柱导致缩放语义错误；分别以共享最新报价、轻量增量激活，以及“默认态重算尾部 60 根、手动态保持既定窗口”修复并转绿。
+8. 正式审查补充 59→120、120→121 与手动缩放三组确定性用例：默认态按数据总量重算，用户触发 `datazoom` 后保存 `{ zoom, manual }`；图表 `setOption` 期间产生的事件不会误标为手动缩放。
+9. 将 OHLC 回退测试从等待静态容器改为同时等待开盘、最高、最低具体数值和图表完成，连续定向回归验证稳定性。
 
 ## 验证结果
 
-- 定向前端：`src/api/client.test.ts`、`src/pages/StockDetailPage.test.tsx`、`src/components/KlineChart.test.ts`，共 96 项通过。
+- 定向前端命令连续执行两次，均为 3 个测试文件、98 项通过：
+  `env PATH='/Users/liufeng/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin:/Users/liufeng/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/usr/bin:/bin:/usr/sbin:/sbin' pnpm --dir frontend exec vitest run src/api/client.test.ts src/pages/StockDetailPage.test.tsx src/components/KlineChart.test.ts --reporter=dot`
+- 前端全量命令 `pnpm --dir frontend test`：10 个测试文件、137 项通过。
 - 完整脚本：`./scripts/test.sh` 退出码 0。
   - 后端：548 项通过。
   - Ruff：全部检查通过。
-  - 前端：10 个测试文件、135 项通过。
+  - 前端：10 个测试文件、137 项通过。
   - TypeScript 检查与 Vite 生产构建通过。
 - `git diff --check` 通过。
 

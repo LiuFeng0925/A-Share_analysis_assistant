@@ -928,7 +928,52 @@ describe("KlineChart", () => {
     expect(chart.dispose).not.toHaveBeenCalled();
   });
 
-  test("同周期默认视窗在新增柱后保持原百分比并继续跟随尾部", () => {
+  test("同周期从不足 60 根补齐到 120 根时默认视窗重算到尾部 60 根", () => {
+    const chart = {
+      setOption: vi.fn(),
+      dispatchAction: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    vi.mocked(echarts.init).mockReturnValue(chart as never);
+    const { rerender } = render(createElement(KlineChart, { series: makeBars(59) }));
+
+    rerender(createElement(KlineChart, { series: makeBars(120) }));
+
+    const refreshedOption = chart.setOption.mock.calls.at(-1)?.[0] as {
+      dataZoom: Array<{ start: number; end: number }>;
+    };
+    expect(refreshedOption.dataZoom[0]).toEqual(expect.objectContaining({ start: 50, end: 100 }));
+  });
+
+  test("同周期从 59 根补齐到 120 根时保留用户手动视窗", () => {
+    const chart = {
+      setOption: vi.fn(),
+      dispatchAction: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    let dataZoomHandler: ((event: { start: number; end: number }) => void) | undefined;
+    chart.on.mockImplementation((event, handler) => {
+      if (event === "datazoom") dataZoomHandler = handler;
+    });
+    vi.mocked(echarts.init).mockReturnValue(chart as never);
+    const { rerender } = render(createElement(KlineChart, { series: makeBars(59) }));
+    act(() => dataZoomHandler?.({ start: 12, end: 88 }));
+
+    rerender(createElement(KlineChart, { series: makeBars(120) }));
+
+    const refreshedOption = chart.setOption.mock.calls.at(-1)?.[0] as {
+      dataZoom: Array<{ start: number; end: number }>;
+    };
+    expect(refreshedOption.dataZoom[0]).toEqual(expect.objectContaining({ start: 12, end: 88 }));
+  });
+
+  test("同周期默认视窗新增一根柱后仍精确覆盖尾部 60 根", () => {
     const chart = {
       setOption: vi.fn(),
       dispatchAction: vi.fn(),
@@ -945,7 +990,8 @@ describe("KlineChart", () => {
     const refreshedOption = chart.setOption.mock.calls.at(-1)?.[0] as {
       dataZoom: Array<{ start: number; end: number }>;
     };
-    expect(refreshedOption.dataZoom[0]).toEqual(expect.objectContaining({ start: 50, end: 100 }));
+    expect(refreshedOption.dataZoom[0].start).toBeCloseTo((61 / 121) * 100, 10);
+    expect(refreshedOption.dataZoom[0].end).toBe(100);
   });
 
   test("按钮派发缩放后仅在 ECharts 回发事件时更新可见区间", () => {

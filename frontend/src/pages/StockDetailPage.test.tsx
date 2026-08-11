@@ -1386,10 +1386,13 @@ test("详情顶部用最新日K补齐今日开盘最高最低", async () => {
 
   renderDetail();
 
-  const quoteGrid = await screen.findByLabelText("核心行情");
-  expect(within(quoteGrid).getByText("今日开盘").parentElement).toHaveTextContent("41.02");
-  expect(within(quoteGrid).getByText("今日最高").parentElement).toHaveTextContent("42.09");
-  expect(within(quoteGrid).getByText("今日最低").parentElement).toHaveTextContent("40.20");
+  await waitFor(() => {
+    const quoteGrid = screen.getByLabelText("核心行情");
+    expect(within(quoteGrid).getByText("今日开盘").parentElement).toHaveTextContent("41.02");
+    expect(within(quoteGrid).getByText("今日最高").parentElement).toHaveTextContent("42.09");
+    expect(within(quoteGrid).getByText("今日最低").parentElement).toHaveTextContent("40.20");
+    expect(screen.getByTestId("kline-chart")).toHaveTextContent("1d:1");
+  });
 });
 
 test("普通金叉与多个背离状态分区展示", async () => {
