@@ -259,6 +259,210 @@ async def test_legacy_and_market_refreshes_wait_for_one_shared_bundle_task(
         await coordinator.close()
 
 
+async def test_version_upgrade_during_freshness_check_waits_for_latest_refresh(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 14, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    coordinator = RefreshCoordinator(worker_count=2)
+    service = IndicatorService(repository, coordinator=coordinator)
+    await service.refresh_bundle(stock, now, key, source_bar_version=1)
+    old_state = repository.get_indicator_bundle_state(key)
+    assert old_state is not None
+    repository.upsert_bars(
+        [
+            replace(
+                bars[60],
+                close_price=bars[60].close_price + 5,
+                high_price=bars[60].high_price + 5,
+                acquired_at=now + timedelta(minutes=1),
+            )
+        ]
+    )
+    assert repository.get_bar_series_state(key).bar_version == 2
+
+    original_get_state = repository.get_indicator_bundle_state
+    freshness_started = threading.Event()
+    release_freshness = threading.Event()
+    freshness_blocked = False
+
+    def blocking_old_state(request_key):
+        nonlocal freshness_blocked
+        if request_key == key and not freshness_blocked:
+            freshness_blocked = True
+            freshness_started.set()
+            assert release_freshness.wait(timeout=5)
+            return old_state
+        return original_get_state(request_key)
+
+    original_get_bars = repository.get_bars
+    calculation_started = threading.Event()
+    release_calculation = threading.Event()
+
+    def blocking_get_bars(*args, **kwargs):
+        calculation_started.set()
+        assert release_calculation.wait(timeout=5)
+        return original_get_bars(*args, **kwargs)
+
+    waiter_joined = asyncio.Event()
+    original_wait = service._wait_for_bundle_refresh
+
+    async def recording_wait(shared):
+        waiter_joined.set()
+        await original_wait(shared)
+
+    monkeypatch.setattr(repository, "get_indicator_bundle_state", blocking_old_state)
+    monkeypatch.setattr(repository, "get_bars", blocking_get_bars)
+    monkeypatch.setattr(service, "_wait_for_bundle_refresh", recording_wait)
+    owner = asyncio.create_task(
+        service.request_bundle_refresh(stock, now, key, source_bar_version=1)
+    )
+    waiter = None
+    try:
+        assert await asyncio.to_thread(freshness_started.wait, 5)
+        waiter = asyncio.create_task(
+            service.refresh_stock_macd(
+                stock,
+                now + timedelta(minutes=1),
+                market_open=True,
+            )
+        )
+        await asyncio.wait_for(waiter_joined.wait(), timeout=5)
+        release_freshness.set()
+        assert await asyncio.to_thread(calculation_started.wait, 5)
+        await owner
+        await asyncio.sleep(0.05)
+
+        assert not waiter.done(), "v2 等待者不能被 v1 的旧鲜度结果提前唤醒"
+    finally:
+        release_freshness.set()
+        release_calculation.set()
+        tasks = [owner, *([waiter] if waiter is not None else [])]
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await coordinator.join()
+        await coordinator.close()
+
+
+async def test_third_caller_during_version_upgrade_joins_one_refresh(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 14, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    coordinator = RefreshCoordinator(worker_count=2)
+    service = IndicatorService(repository, coordinator=coordinator)
+    await service.refresh_bundle(stock, now, key, source_bar_version=1)
+    old_state = repository.get_indicator_bundle_state(key)
+    assert old_state is not None
+    repository.upsert_bars(
+        [
+            replace(
+                bars[60],
+                close_price=bars[60].close_price + 5,
+                high_price=bars[60].high_price + 5,
+                acquired_at=now + timedelta(minutes=1),
+            )
+        ]
+    )
+    assert repository.get_bar_series_state(key).bar_version == 2
+
+    original_get_state = repository.get_indicator_bundle_state
+    freshness_started = threading.Event()
+    release_freshness = threading.Event()
+    freshness_blocked = False
+
+    def blocking_old_state(request_key):
+        nonlocal freshness_blocked
+        if request_key == key and not freshness_blocked:
+            freshness_blocked = True
+            freshness_started.set()
+            assert release_freshness.wait(timeout=5)
+            return old_state
+        return original_get_state(request_key)
+
+    original_get_bars = repository.get_bars
+    calculation_started = threading.Event()
+    release_calculation = threading.Event()
+    get_bars_calls = 0
+
+    def blocking_get_bars(*args, **kwargs):
+        nonlocal get_bars_calls
+        get_bars_calls += 1
+        calculation_started.set()
+        assert release_calculation.wait(timeout=5)
+        return original_get_bars(*args, **kwargs)
+
+    waiters_joined = [asyncio.Event(), asyncio.Event()]
+    original_wait = service._wait_for_bundle_refresh
+    wait_count = 0
+
+    async def recording_wait(shared):
+        nonlocal wait_count
+        index = wait_count
+        wait_count += 1
+        waiters_joined[index].set()
+        await original_wait(shared)
+
+    monkeypatch.setattr(repository, "get_indicator_bundle_state", blocking_old_state)
+    monkeypatch.setattr(repository, "get_bars", blocking_get_bars)
+    monkeypatch.setattr(service, "_wait_for_bundle_refresh", recording_wait)
+    owner = asyncio.create_task(
+        service.request_bundle_refresh(stock, now, key, source_bar_version=1)
+    )
+    second = None
+    third = None
+    try:
+        assert await asyncio.to_thread(freshness_started.wait, 5)
+        second = asyncio.create_task(
+            service.refresh_stock_macd(
+                stock,
+                now + timedelta(minutes=1),
+                market_open=True,
+            )
+        )
+        await asyncio.wait_for(waiters_joined[0].wait(), timeout=5)
+        release_freshness.set()
+        assert await asyncio.to_thread(calculation_started.wait, 5)
+        await owner
+        third = asyncio.create_task(
+            service.refresh_stock_kdj(
+                stock,
+                now + timedelta(minutes=2),
+                market_open=True,
+            )
+        )
+        await asyncio.wait_for(waiters_joined[1].wait(), timeout=5)
+        release_calculation.set()
+        done, pending = await asyncio.wait({second, third}, timeout=0.5)
+
+        assert not pending, "第三个调用者应随同一个 v2 刷新完成，不能永久等待"
+        assert len(done) == 2
+        assert get_bars_calls == 1
+    finally:
+        release_freshness.set()
+        release_calculation.set()
+        tasks = [
+            owner,
+            *([second] if second is not None else []),
+            *([third] if third is not None else []),
+        ]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await coordinator.join()
+        await coordinator.close()
+
+
 async def test_get_cached_bundle_uses_one_repository_snapshot_call(
     repository, monkeypatch
 ):

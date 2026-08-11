@@ -99,6 +99,7 @@ class _SharedBundleRefresh:
     now: datetime
     target_version: int
     market_open: bool | None
+    priority: RefreshPriority
     completed: asyncio.Event
     result: IndicatorBundle | None = None
     error: BaseException | None = None
@@ -175,36 +176,54 @@ class IndicatorService:
     ) -> tuple[bool, _SharedBundleRefresh]:
         self._validate_bundle_request(stock, now, key)
         shared = self._bundle_refreshes.get(key)
-        owns_shared = shared is None
         if shared is None:
             shared = _SharedBundleRefresh(
                 stock=stock,
                 now=now,
                 target_version=source_bar_version,
                 market_open=market_open,
+                priority=priority,
                 completed=asyncio.Event(),
             )
             self._bundle_refreshes[key] = shared
-        elif source_bar_version > shared.target_version:
-            shared.stock = stock
-            shared.now = now
-            shared.target_version = source_bar_version
-            shared.market_open = market_open
+        else:
+            if source_bar_version > shared.target_version:
+                shared.stock = stock
+                shared.now = now
+                shared.target_version = source_bar_version
+                shared.market_open = market_open
+            shared.priority = min(shared.priority, priority)
+            return False, shared
 
-        if owns_shared:
+        try:
             current = await _run_repository_call(
                 self.repository.get_indicator_bundle_state, key
             )
+            checked_target_version = shared.target_version
             if (
                 current is not None
-                and current.source_bar_version == source_bar_version
+                and current.source_bar_version == checked_target_version
                 and current.refresh_status is RefreshStatus.FRESH
             ):
-                shared.result = await self.get_cached_bundle(key)
+                cached = await self.get_cached_bundle(key)
+                if (
+                    shared.target_version == checked_target_version
+                    and cached is not None
+                    and cached.state.source_bar_version == checked_target_version
+                    and cached.state.refresh_status is RefreshStatus.FRESH
+                ):
+                    shared.result = cached
+                    self._bundle_refreshes.pop(key, None)
+                    shared.completed.set()
+                    return False, shared
+            await self.coordinator.start()
+        except BaseException as error:
+            if self._bundle_refreshes.get(key) is shared:
                 self._bundle_refreshes.pop(key, None)
-                shared.completed.set()
-                return False, shared
-        await self.coordinator.start()
+            shared.error = error
+            shared.completed.set()
+            raise
+
         refresh_key = RefreshKey(
             "indicators",
             key.market.value,
@@ -248,12 +267,18 @@ class IndicatorService:
                 shared.completed.set()
 
         try:
-            submitted = await self.coordinator.submit(refresh_key, priority, operation)
+            submitted = await self.coordinator.submit(
+                refresh_key,
+                shared.priority,
+                operation,
+            )
+            if not submitted:
+                raise RuntimeError("指标集合刷新任务未能关联共享状态")
         except BaseException as error:
-            if owns_shared:
+            if self._bundle_refreshes.get(key) is shared:
                 self._bundle_refreshes.pop(key, None)
-                shared.error = error
-                shared.completed.set()
+            shared.error = error
+            shared.completed.set()
             raise
         return submitted, shared
 
