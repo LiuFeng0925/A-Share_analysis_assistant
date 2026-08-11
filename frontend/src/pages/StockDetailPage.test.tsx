@@ -145,7 +145,81 @@ test("详情页展示 MACD 结果并把日线指标传给 K 线副图", async ()
   );
 });
 
-test("详情页根据 DMI 四线计算趋势标签并传给 K 线副图", async () => {
+test("详情页根据 DMI 四线计算强趋势标签并提供完整 hover 说明", async () => {
+  vi.mocked(marketApi.getDmiIndicator).mockResolvedValue({
+    ...dmiIndicatorFixture,
+    summary: {
+      ...dmiIndicatorFixture.summary,
+      pdi: 62.4,
+      mdi: 4.6,
+      adx: 56.8,
+      adxr: 49.2,
+    },
+    items: [
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-01T15:00:00+08:00",
+        pdi: 50.1,
+        mdi: 5.2,
+        adx: 48.8,
+        adxr: 46.1,
+      },
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-03T15:00:00+08:00",
+        pdi: 56.6,
+        mdi: 4.9,
+        adx: 52.6,
+        adxr: 47.3,
+      },
+      {
+        ...dmiIndicatorFixture.items[1],
+        bar_time: "2026-08-04T15:00:00+08:00",
+        pdi: 62.4,
+        mdi: 4.6,
+        adx: 56.8,
+        adxr: 49.2,
+      },
+    ],
+  });
+  renderDetail();
+
+  expect(await screen.findByText("DMI 指标 · 日K")).toBeInTheDocument();
+  const group = screen.getByRole("region", { name: "DMI 标签" });
+  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("业务含义："),
+  );
+  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("走势提示："),
+  );
+  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("计算规则：PDI > MDI"),
+  );
+  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("ADX ≥ 50"),
+  );
+  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("ADX > ADXR"),
+  );
+  expect(within(group).getByText("空方动能极弱")).toHaveAttribute(
+    "title",
+    expect.stringContaining("计算规则：当前 MDI ≤ 5"),
+  );
+  expect(screen.getByTestId("kline-chart")).toHaveTextContent("ready");
+  expect(marketApi.getDmiIndicator).toHaveBeenCalledWith(
+    "SH",
+    "600519",
+    "1d",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
+test("DMI 低于 50 时不展示强趋势增强", async () => {
   vi.mocked(marketApi.getDmiIndicator).mockResolvedValue({
     ...dmiIndicatorFixture,
     summary: {
@@ -184,30 +258,198 @@ test("详情页根据 DMI 四线计算趋势标签并传给 K 线副图", async 
   });
   renderDetail();
 
-  expect(await screen.findByText("DMI 指标 · 日K")).toBeInTheDocument();
-  const group = screen.getByRole("region", { name: "DMI 标签" });
-  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+  const group = await screen.findByRole("region", { name: "DMI 标签" });
+  expect(within(group).queryByText("上涨趋势增强")).not.toBeInTheDocument();
+  expect(within(group).getByText("空方动能极弱")).toBeInTheDocument();
+});
+
+test("DMI 最新一根出现金叉时展示向上转势观察", async () => {
+  vi.mocked(marketApi.getDmiIndicator).mockResolvedValue({
+    ...dmiIndicatorFixture,
+    summary: {
+      ...dmiIndicatorFixture.summary,
+      pdi: 28.4,
+      mdi: 25.1,
+      adx: 32.2,
+      adxr: 31.7,
+    },
+    items: [
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-01T15:00:00+08:00",
+        pdi: 21.2,
+        mdi: 26.4,
+        adx: 28.1,
+        adxr: 30.2,
+      },
+      {
+        ...dmiIndicatorFixture.items[1],
+        bar_time: "2026-08-04T15:00:00+08:00",
+        pdi: 28.4,
+        mdi: 25.1,
+        adx: 32.2,
+        adxr: 31.7,
+      },
+    ],
+  });
+  renderDetail();
+
+  const group = await screen.findByRole("region", { name: "DMI 标签" });
+  expect(within(group).getByText("向上转势观察")).toHaveAttribute(
     "title",
-    expect.stringContaining("N=14，M=6"),
+    expect.stringContaining("业务含义：PDI 刚上穿 MDI"),
   );
-  expect(within(group).getByText("上涨趋势增强")).toHaveAttribute(
+  expect(within(group).getByText("向上转势观察")).toHaveAttribute(
     "title",
-    expect.stringContaining("PDI > MDI"),
+    expect.stringContaining("走势提示：多方开始接管方向"),
   );
-  expect(within(group).getByText("空方动能极弱")).toHaveAttribute(
+  expect(within(group).getByText("向上转势观察")).toHaveAttribute(
     "title",
-    expect.stringContaining("MDI ≤ 5"),
-  );
-  expect(screen.getByTestId("kline-chart")).toHaveTextContent("ready");
-  expect(marketApi.getDmiIndicator).toHaveBeenCalledWith(
-    "SH",
-    "600519",
-    "1d",
-    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    expect.stringContaining("计算规则：当前 PDI > MDI，且上一根 PDI ≤ MDI"),
   );
 });
 
-test("DMI 与 PSY 同时极弱下行减弱时展示超跌反弹观察", async () => {
+test("DMI 最新一根出现死叉时展示向下转势观察", async () => {
+  vi.mocked(marketApi.getDmiIndicator).mockResolvedValue({
+    ...dmiIndicatorFixture,
+    summary: {
+      ...dmiIndicatorFixture.summary,
+      pdi: 23.6,
+      mdi: 29.2,
+      adx: 33.4,
+      adxr: 31.9,
+    },
+    items: [
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-01T15:00:00+08:00",
+        pdi: 30.5,
+        mdi: 24.3,
+        adx: 29.6,
+        adxr: 28.8,
+      },
+      {
+        ...dmiIndicatorFixture.items[1],
+        bar_time: "2026-08-04T15:00:00+08:00",
+        pdi: 23.6,
+        mdi: 29.2,
+        adx: 33.4,
+        adxr: 31.9,
+      },
+    ],
+  });
+  renderDetail();
+
+  const group = await screen.findByRole("region", { name: "DMI 标签" });
+  expect(within(group).getByText("向下转势观察")).toHaveAttribute(
+    "title",
+    expect.stringContaining("计算规则：当前 MDI > PDI，且上一根 MDI ≤ PDI"),
+  );
+});
+
+test("DMI 当前上涨极端时提示单边极强", async () => {
+  vi.mocked(marketApi.getDmiIndicator).mockResolvedValue({
+    ...dmiIndicatorFixture,
+    summary: {
+      ...dmiIndicatorFixture.summary,
+      pdi: 82.4,
+      mdi: 8.6,
+      adx: 72.3,
+      adxr: 64.8,
+    },
+    items: [
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-01T15:00:00+08:00",
+        pdi: 70.2,
+        mdi: 12.1,
+        adx: 66.8,
+        adxr: 58.2,
+      },
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-03T15:00:00+08:00",
+        pdi: 76.5,
+        mdi: 9.8,
+        adx: 69.5,
+        adxr: 61.4,
+      },
+      {
+        ...dmiIndicatorFixture.items[1],
+        bar_time: "2026-08-04T15:00:00+08:00",
+        pdi: 82.4,
+        mdi: 8.6,
+        adx: 72.3,
+        adxr: 64.8,
+      },
+    ],
+  });
+  renderDetail();
+
+  const group = await screen.findByRole("region", { name: "DMI 标签" });
+  expect(within(group).getByText("上涨单边极强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("当前 ADX ≥ 70"),
+  );
+  expect(within(group).getByText("上涨单边极强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("MDI ≤ 10"),
+  );
+  expect(within(group).queryByText("上涨趋势衰减")).not.toBeInTheDocument();
+});
+
+test("DMI 当前下跌极端时提示单边极强", async () => {
+  vi.mocked(marketApi.getDmiIndicator).mockResolvedValue({
+    ...dmiIndicatorFixture,
+    summary: {
+      ...dmiIndicatorFixture.summary,
+      pdi: 7.4,
+      mdi: 80.8,
+      adx: 73.1,
+      adxr: 63.6,
+    },
+    items: [
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-01T15:00:00+08:00",
+        pdi: 11.6,
+        mdi: 70.5,
+        adx: 68.2,
+        adxr: 59.1,
+      },
+      {
+        ...dmiIndicatorFixture.items[0],
+        bar_time: "2026-08-03T15:00:00+08:00",
+        pdi: 9.5,
+        mdi: 75.7,
+        adx: 70.6,
+        adxr: 61.8,
+      },
+      {
+        ...dmiIndicatorFixture.items[1],
+        bar_time: "2026-08-04T15:00:00+08:00",
+        pdi: 7.4,
+        mdi: 80.8,
+        adx: 73.1,
+        adxr: 63.6,
+      },
+    ],
+  });
+  renderDetail();
+
+  const group = await screen.findByRole("region", { name: "DMI 标签" });
+  expect(within(group).getByText("下跌单边极强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("当前 ADX ≥ 70"),
+  );
+  expect(within(group).getByText("下跌单边极强")).toHaveAttribute(
+    "title",
+    expect.stringContaining("PDI ≤ 10"),
+  );
+  expect(within(group).queryByText("下跌趋势衰减")).not.toBeInTheDocument();
+});
+
+test("DMI 与 PSY 同时极弱下行减弱时展示超跌反弹观察但不再展示趋势衰减", async () => {
   vi.mocked(marketApi.getPsyIndicator).mockResolvedValue({
     ...psyIndicatorFixture,
     summary: {
@@ -258,7 +500,7 @@ test("DMI 与 PSY 同时极弱下行减弱时展示超跌反弹观察", async ()
 
   const group = await screen.findByRole("region", { name: "DMI 标签" });
   expect(within(group).getByText("多方动能极弱")).toBeInTheDocument();
-  expect(within(group).getByText("下跌趋势衰减")).toBeInTheDocument();
+  expect(within(group).queryByText("下跌趋势衰减")).not.toBeInTheDocument();
   expect(within(group).getByText("超跌反弹观察")).toHaveAttribute(
     "title",
     expect.stringContaining("PSY ≤ 25"),
@@ -289,6 +531,18 @@ test("详情页加载两类布林指标，主图可互斥切换且右侧分别�
   expect(screen.getByText("BBIBOLL 指标 · 日K")).toBeInTheDocument();
   expect(screen.getByText("MACD 指标 · 日K")).toBeInTheDocument();
   expect(screen.getByText("KDJ 指标 · 日K")).toBeInTheDocument();
+  expect(
+    within(screen.getByLabelText("技术指标结果"))
+      .getAllByRole("heading", { level: 2 })
+      .map((heading) => heading.textContent),
+  ).toEqual([
+    "MACD 指标 · 日K",
+    "KDJ 指标 · 日K",
+    "BOLL 指标 · 日K",
+    "BBIBOLL 指标 · 日K",
+    "PSY 指标 · 日K",
+    "DMI 指标 · 日K",
+  ]);
   expect(screen.queryAllByText(/^INDICATOR \/ /)).toHaveLength(0);
   expect(screen.getByRole("button", { name: "显示 BOLL" })).toHaveAttribute("aria-pressed", "true");
   const bollLegend = screen.getByRole("group", { name: "BOLL 三轨图例" });

@@ -429,6 +429,38 @@ function buildIndicatorCrossLines(
   });
 }
 
+function buildDmiCrossLines(dmi: DmiIndicator | null | undefined, categories: string[]): VerticalLineDraft[] {
+  return (dmi?.items ?? []).flatMap((item, index, items) => {
+    if (index === 0) return [];
+    const previous = items[index - 1];
+    if (
+      !isFiniteNumber(previous.pdi)
+      || !isFiniteNumber(previous.mdi)
+      || !isFiniteNumber(item.pdi)
+      || !isFiniteNumber(item.mdi)
+    ) {
+      return [];
+    }
+    if (item.pdi > item.mdi && previous.pdi <= previous.mdi) {
+      return {
+        name: "DMI 向上转势观察",
+        time: chartTimeFor(item.bar_time, categories),
+        label: "向上",
+        direction: "bottom" as const,
+      };
+    }
+    if (item.mdi > item.pdi && previous.mdi <= previous.pdi) {
+      return {
+        name: "DMI 向下转势观察",
+        time: chartTimeFor(item.bar_time, categories),
+        label: "向下",
+        direction: "top" as const,
+      };
+    }
+    return [];
+  });
+}
+
 function buildPsyCrossLines(psy: PsyIndicator | null | undefined, categories: string[]): VerticalLineDraft[] {
   return (psy?.items ?? []).flatMap((item) => {
     if (item.ma_signal_type === "golden_cross" && item.value !== null && item.value <= 25) {
@@ -449,6 +481,10 @@ function buildPsyCrossLines(psy: PsyIndicator | null | undefined, categories: st
     }
     return [];
   });
+}
+
+function topAsPercent(top: number | string) {
+  return typeof top === "number" ? top : Number.parseFloat(top);
 }
 
 export function buildKlineOption(
@@ -492,24 +528,44 @@ export function buildKlineOption(
   const kdjAxisIndex = hasKdj ? indicatorAxisIndex("kdj") : -1;
   const psyAxisIndex = hasPsy ? indicatorAxisIndex("psy") : -1;
   const dmiAxisIndex = hasDmi ? indicatorAxisIndex("dmi") : -1;
-  const panelTitleTops = panelCount >= 4
-    ? ["42.5%", "55%", "67.5%", "80%"]
+  const grids = panelCount >= 4
+    ? [
+        { left: 56, right: 78, top: 24, height: "27%" },
+        { left: 56, right: 78, top: "33%", height: "6%" },
+        { left: 56, right: 78, top: "43%", height: "7%" },
+        { left: 56, right: 78, top: "55.5%", height: "7%" },
+        { left: 56, right: 78, top: "68%", height: "7%" },
+        { left: 56, right: 78, top: "80.5%", height: "10%" },
+      ]
     : panelCount >= 3
-    ? ["49.5%", "63%", "76.5%"]
+    ? [
+        { left: 56, right: 78, top: 24, height: "31%" },
+        { left: 56, right: 78, top: "38%", height: "7%" },
+        { left: 56, right: 78, top: "50%", height: "8%" },
+        { left: 56, right: 78, top: "63.5%", height: "8%" },
+        { left: 56, right: 78, top: "77%", height: "10%" },
+      ]
     : panelCount === 2
-      ? ["55.5%", "72%"]
-      : ["70.5%"];
-  const panelLegendTops = panelCount >= 4
-    ? ["42.2%", "54.7%", "67.2%", "79.7%"]
-    : panelCount >= 3
-    ? ["49.2%", "62.7%", "76.2%"]
-    : panelCount === 2
-      ? ["55.2%", "71.7%"]
-      : ["70.2%"];
-  const panelTitleTop = (panel: IndicatorPanel) =>
-    panelTitleTops[indicatorOrder.indexOf(panel)] ?? "70.5%";
-  const panelLegendTop = (panel: IndicatorPanel) =>
-    panelLegendTops[indicatorOrder.indexOf(panel)] ?? "70.2%";
+    ? [
+        { left: 56, right: 78, top: 24, height: "35%" },
+        { left: 56, right: 78, top: "42%", height: "8%" },
+        { left: 56, right: 78, top: "59%", height: "9%" },
+        { left: 56, right: 78, top: "75.5%", height: "13%" },
+      ]
+    : hasIndicators
+    ? [
+        { left: 56, right: 64, top: 24, height: "48%" },
+        { left: 56, right: 64, top: "58%", height: "11%" },
+        { left: 56, right: 64, top: "75%", height: "13%" },
+      ]
+    : [
+        { left: 56, right: 64, top: 24, height: "62%" },
+        { left: 56, right: 64, top: "74%", height: "14%" },
+      ];
+  const panelHeaderTop = (panel: IndicatorPanel) =>
+    `${Math.max(0, topAsPercent(grids[indicatorAxisIndex(panel)].top) - 2.5).toFixed(1)}%`;
+  const panelTitleTop = panelHeaderTop;
+  const panelLegendTop = panelHeaderTop;
   const categories = series.items.map((bar) => bar.bar_time);
   const candles = series.items.map((bar) => [
     bar.open_price,
@@ -554,6 +610,7 @@ export function buildKlineOption(
     categories,
   ));
   const psyCrossLines = mergeVerticalLines(buildPsyCrossLines(activePsy, categories));
+  const dmiCrossLines = mergeVerticalLines(buildDmiCrossLines(activeDmi, categories));
   const pricePivotMarks = buildPlainPivotMarks(series);
   const diffDivergenceLines = mergeVerticalLines([
     ...buildDiffEventLines(divergences, categories),
@@ -663,40 +720,7 @@ export function buildKlineOption(
         );
       },
     },
-    grid: panelCount >= 4
-      ? [
-          { left: 56, right: 78, top: 24, height: "27%" },
-          { left: 56, right: 78, top: "33%", height: "6%" },
-          { left: 56, right: 78, top: "43%", height: "7%" },
-          { left: 56, right: 78, top: "55.5%", height: "7%" },
-          { left: 56, right: 78, top: "68%", height: "7%" },
-          { left: 56, right: 78, top: "80.5%", height: "10%" },
-        ]
-      : panelCount >= 3
-      ? [
-          { left: 56, right: 78, top: 24, height: "31%" },
-          { left: 56, right: 78, top: "38%", height: "7%" },
-          { left: 56, right: 78, top: "50%", height: "8%" },
-          { left: 56, right: 78, top: "63.5%", height: "8%" },
-          { left: 56, right: 78, top: "77%", height: "10%" },
-        ]
-      : panelCount === 2
-      ? [
-          { left: 56, right: 78, top: 24, height: "35%" },
-          { left: 56, right: 78, top: "42%", height: "8%" },
-          { left: 56, right: 78, top: "59%", height: "9%" },
-          { left: 56, right: 78, top: "75.5%", height: "13%" },
-        ]
-      : hasIndicators
-      ? [
-          { left: 56, right: 64, top: 24, height: "48%" },
-          { left: 56, right: 64, top: "58%", height: "11%" },
-          { left: 56, right: 64, top: "75%", height: "13%" },
-        ]
-      : [
-          { left: 56, right: 64, top: 24, height: "62%" },
-          { left: 56, right: 64, top: "74%", height: "14%" },
-        ],
+    grid: grids,
     xAxis: [
       {
         type: "category",
@@ -1109,6 +1133,9 @@ export function buildKlineOption(
               smooth: true,
               lineStyle: { width: 1.5, color: "#e5484d" },
               data: pdiValues,
+              ...(dmiCrossLines.length
+                ? { markLine: { symbol: "none" as const, data: dmiCrossLines } }
+                : {}),
             },
             {
               name: "MDI",
@@ -1129,6 +1156,50 @@ export function buildKlineOption(
               smooth: true,
               lineStyle: { width: 1.35, color: "#3157d5" },
               data: adxValues,
+              markLine: {
+                silent: true,
+                symbol: "none",
+                label: { show: false },
+                data: [
+                  {
+                    name: "DMI 20 弱趋势线",
+                    yAxis: 20,
+                    lineStyle: { type: "dashed" as const, width: 1.2, color: "#8a93a6" },
+                  },
+                  {
+                    name: "DMI 50 强趋势线",
+                    yAxis: 50,
+                    lineStyle: { type: "dashed" as const, width: 1.2, color: "#f59f00" },
+                  },
+                ],
+              },
+              markArea: {
+                silent: true,
+                label: { show: false },
+                data: [
+                  [
+                    { name: "弱趋势区", yAxis: 0, itemStyle: { color: "rgba(104, 115, 134, 0.045)" } },
+                    { yAxis: 20 },
+                  ] as [
+                    { name: string; yAxis: number; itemStyle: { color: string } },
+                    { yAxis: number },
+                  ],
+                  [
+                    { name: "趋势形成区", yAxis: 20, itemStyle: { color: "rgba(49, 87, 213, 0.045)" } },
+                    { yAxis: 50 },
+                  ] as [
+                    { name: string; yAxis: number; itemStyle: { color: string } },
+                    { yAxis: number },
+                  ],
+                  [
+                    { name: "强趋势区", yAxis: 50, itemStyle: { color: "rgba(245, 159, 0, 0.06)" } },
+                    { yAxis: 100 },
+                  ] as [
+                    { name: string; yAxis: number; itemStyle: { color: string } },
+                    { yAxis: number },
+                  ],
+                ],
+              },
             },
             {
               name: "ADXR",

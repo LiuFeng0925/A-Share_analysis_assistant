@@ -27,6 +27,13 @@ function makeBars(count: number) {
   };
 }
 
+function percentTop(value: number | string | undefined) {
+  if (typeof value === "number") {
+    return value;
+  }
+  return Number.parseFloat(value ?? "0");
+}
+
 describe("KlineChart", () => {
   afterEach(() => {
     vi.mocked(echarts.init).mockReset();
@@ -236,12 +243,51 @@ describe("KlineChart", () => {
     expect(lineNames).not.toEqual(expect.arrayContaining(["PSY 金叉", "PSY 死叉"]));
   });
 
-  test("传入 DMI 时绘制 PDI、MDI、ADX、ADXR 四条副图线", () => {
+  test("传入 DMI 时绘制四条副图线、三段强度区间并标出 DI 交叉点", () => {
     const bars = {
       ...dailyBarsFixture,
       items: [
         { ...dailyBarsFixture.items[0], bar_time: "2026-08-01T15:00:00+08:00" },
+        { ...dailyBarsFixture.items[0], bar_time: "2026-08-02T15:00:00+08:00" },
+        { ...dailyBarsFixture.items[0], bar_time: "2026-08-03T15:00:00+08:00" },
         { ...dailyBarsFixture.items[0], bar_time: "2026-08-04T15:00:00+08:00" },
+      ],
+    };
+    const dmiWithCrosses = {
+      ...dmiIndicatorFixture,
+      items: [
+        {
+          ...dmiIndicatorFixture.items[0],
+          bar_time: "2026-08-01T15:00:00+08:00",
+          pdi: 20,
+          mdi: 25,
+          adx: 18,
+          adxr: 17,
+        },
+        {
+          ...dmiIndicatorFixture.items[0],
+          bar_time: "2026-08-02T15:00:00+08:00",
+          pdi: 30,
+          mdi: 24,
+          adx: 22,
+          adxr: 19,
+        },
+        {
+          ...dmiIndicatorFixture.items[0],
+          bar_time: "2026-08-03T15:00:00+08:00",
+          pdi: 28,
+          mdi: 26,
+          adx: 24,
+          adxr: 21,
+        },
+        {
+          ...dmiIndicatorFixture.items[1],
+          bar_time: "2026-08-04T15:00:00+08:00",
+          pdi: 22,
+          mdi: 30,
+          adx: 27,
+          adxr: 23,
+        },
       ],
     };
     const option = buildKlineOption(
@@ -253,12 +299,26 @@ describe("KlineChart", () => {
       undefined,
       "none",
       undefined,
-      dmiIndicatorFixture,
+      dmiWithCrosses,
     );
-    const series = option.series as Array<{ name: string; type: string; data: unknown[] }>;
+    const series = option.series as Array<{
+      name: string;
+      type: string;
+      data: unknown[];
+      markLine?: {
+        data: Array<{
+          name: string;
+          yAxis?: number;
+          xAxis?: string;
+          label?: { formatter?: string };
+        }>;
+      };
+      markArea?: { data: Array<Array<{ name?: string; yAxis: number }>> };
+    }>;
     const legend = option.legend as { data: string[] };
     const title = option.title as { text: string };
     const zoom = option.dataZoom as Array<{ xAxisIndex?: number[] }>;
+    const adxLine = series.find((item) => item.name === "ADX");
 
     expect(title.text).toBe("DMI（14,6）");
     expect(legend.data).toEqual(["PDI", "MDI", "ADX", "ADXR"]);
@@ -273,12 +333,57 @@ describe("KlineChart", () => {
     ]);
     expect(series.find((item) => item.name === "PDI")).toEqual(expect.objectContaining({
       type: "line",
-      data: [28.4, 31.2],
+      data: [20, 30, 28, 22],
     }));
     expect(series.find((item) => item.name === "ADXR")).toEqual(expect.objectContaining({
       type: "line",
-      data: [19.8, 22.8],
+      data: [17, 19, 21, 23],
     }));
+    const pdiLine = series.find((item) => item.name === "PDI");
+    expect(pdiLine?.markLine?.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: "DMI 向上转势观察",
+        xAxis: "2026-08-02T15:00:00+08:00",
+        label: expect.objectContaining({ formatter: "向上\n08-02" }),
+      }),
+      expect.objectContaining({
+        name: "DMI 向下转势观察",
+        xAxis: "2026-08-04T15:00:00+08:00",
+        label: expect.objectContaining({ formatter: "向下\n08-04" }),
+      }),
+    ]));
+    expect(adxLine?.markLine?.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "DMI 20 弱趋势线", yAxis: 20 }),
+      expect.objectContaining({ name: "DMI 50 强趋势线", yAxis: 50 }),
+    ]));
+    expect(adxLine?.markArea?.data).toEqual([
+      [expect.objectContaining({ name: "弱趋势区", yAxis: 0 }), { yAxis: 20 }],
+      [expect.objectContaining({ name: "趋势形成区", yAxis: 20 }), { yAxis: 50 }],
+      [expect.objectContaining({ name: "强趋势区", yAxis: 50 }), { yAxis: 100 }],
+    ]);
+  });
+
+  test("多个副图标题放在面板顶部标题带，不压住绘图区", () => {
+    const option = buildKlineOption(
+      dailyBarsFixture,
+      undefined,
+      macdIndicatorFixture,
+      kdjIndicatorFixture,
+      undefined,
+      undefined,
+      "none",
+      psyIndicatorFixture,
+      dmiIndicatorFixture,
+    );
+    const grids = option.grid as Array<{ top: number | string }>;
+    const titles = option.title as Array<{ text: string; top: number | string }>;
+    const indicatorTitles = ["MACD（12,26,9）", "KDJ（9,3,3）", "PSY（12,6）", "DMI（14,6）"];
+
+    indicatorTitles.forEach((text, index) => {
+      const title = titles.find((item) => item.text === text);
+      const grid = grids[2 + index];
+      expect(percentTop(title?.top)).toBeLessThanOrEqual(percentTop(grid.top) - 2);
+    });
   });
 
   test("MACD 与 KDJ 共存时背离只在 MACD 副图标记且 K 线主图只保留普通高低点", () => {

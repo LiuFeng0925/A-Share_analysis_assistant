@@ -430,11 +430,13 @@ function bandEventRule(tagType: string) {
   return BOLL_TAG_RULES[tagType] ?? "触发：该布林事件来自最近 5 个交易日内的轨道位置或波动变化。";
 }
 
-type DmiPointLike = Pick<DmiIndicator["items"][number], "pdi" | "mdi" | "adx" | "adxr">;
+type DmiPointLike = Pick<DmiIndicator["items"][number], "bar_time" | "pdi" | "mdi" | "adx" | "adxr">;
+type DmiValueKey = Exclude<keyof DmiPointLike, "bar_time">;
 
 function dmiLatestPoint(indicator: DmiIndicator): DmiPointLike {
   const latestItem = indicator.items.at(-1);
   return latestItem ?? {
+    bar_time: indicator.summary.market_time ?? indicator.summary.calculated_at,
     pdi: indicator.summary.pdi,
     mdi: indicator.summary.mdi,
     adx: indicator.summary.adx,
@@ -445,6 +447,7 @@ function dmiLatestPoint(indicator: DmiIndicator): DmiPointLike {
 function dmiSeries(indicator: DmiIndicator): DmiPointLike[] {
   return indicator.items.length > 0
     ? indicator.items.map((item) => ({
+        bar_time: item.bar_time,
         pdi: item.pdi,
         mdi: item.mdi,
         adx: item.adx,
@@ -453,26 +456,19 @@ function dmiSeries(indicator: DmiIndicator): DmiPointLike[] {
     : [dmiLatestPoint(indicator)];
 }
 
-function dmiValue(point: DmiPointLike | undefined, key: keyof DmiPointLike) {
+function dmiValue(point: DmiPointLike | undefined, key: DmiValueKey) {
   const value = point?.[key];
   return isFiniteNumber(value) ? value : null;
 }
 
-function dmiIsRising(points: DmiPointLike[], key: keyof DmiPointLike) {
+function dmiIsRising(points: DmiPointLike[], key: DmiValueKey) {
   const [first, second, third] = points.slice(-3).map((point) => dmiValue(point, key));
   return first !== null && second !== null && third !== null && third > second && second > first;
 }
 
-function dmiIsFalling(points: DmiPointLike[], key: keyof DmiPointLike) {
+function dmiIsFalling(points: DmiPointLike[], key: DmiValueKey) {
   const [first, second, third] = points.slice(-3).map((point) => dmiValue(point, key));
   return first !== null && second !== null && third !== null && third < second && second < first;
-}
-
-function dmiRecentReached(points: DmiPointLike[], key: keyof DmiPointLike, threshold: number) {
-  return points.slice(-5).some((point) => {
-    const value = dmiValue(point, key);
-    return value !== null && value >= threshold;
-  });
 }
 
 function dmiConsolidationCount(points: DmiPointLike[]) {
@@ -493,6 +489,25 @@ function dmiConsolidationCount(points: DmiPointLike[]) {
 
 function pushDmiTag(tags: IndicatorTagView[], tag: IndicatorTagView) {
   if (!tags.some((item) => item.label === tag.label)) tags.push(tag);
+}
+
+function dmiRule(meaning: string, trendTip: string, calculation: string) {
+  return `业务含义：${meaning}；走势提示：${trendTip}；计算规则：${calculation}`;
+}
+
+function dmiLatestCross(points: DmiPointLike[]) {
+  const previous = points.at(-2);
+  const current = points.at(-1);
+  const previousPdi = dmiValue(previous, "pdi");
+  const previousMdi = dmiValue(previous, "mdi");
+  const currentPdi = dmiValue(current, "pdi");
+  const currentMdi = dmiValue(current, "mdi");
+  if (previousPdi === null || previousMdi === null || currentPdi === null || currentMdi === null) {
+    return null;
+  }
+  if (currentPdi > currentMdi && previousPdi <= previousMdi) return "up";
+  if (currentMdi > currentPdi && previousMdi <= previousPdi) return "down";
+  return null;
 }
 
 function dmiTagsFor(
@@ -522,55 +537,105 @@ function dmiTagsFor(
   const mdiFalling = dmiIsFalling(points, "mdi");
   const adxRising = dmiIsRising(points, "adx");
   const adxFalling = dmiIsFalling(points, "adx");
-  const adxReached25 = dmiRecentReached(points, "adx", 25);
+  const latestCross = dmiLatestCross(points);
 
-  if (pdi > mdi && pdiRising && adxRising && adx >= 20) {
+  if (pdi > mdi && pdiRising && adxRising && adx >= 50 && adx > adxr) {
     pushDmiTag(tags, {
       label: "上涨趋势增强",
       tone: "is-golden",
-      rule: "触发：DMI（N=14，M=6）中 PDI > MDI，且 PDI、ADX 连续上升，ADX ≥ 20，说明多方趋势力度正在增强。",
+      rule: dmiRule(
+        "多方方向占优，并且趋势强度已经进入较强区间。",
+        "上涨趋势力量正在增强，但不等同于当前位置一定适合买入，仍需结合价格位置与其他指标。",
+        "PDI > MDI；最近3根PDI连续上升2次；最近3根ADX连续上升2次；当前 ADX ≥ 50；当前 ADX > ADXR。",
+      ),
     });
   }
-  if (mdi > pdi && mdiRising && adxRising && adx >= 20) {
+  if (mdi > pdi && mdiRising && adxRising && adx >= 50 && adx > adxr) {
     pushDmiTag(tags, {
       label: "下跌趋势增强",
       tone: "is-death",
-      rule: "触发：DMI（N=14，M=6）中 MDI > PDI，且 MDI、ADX 连续上升，ADX ≥ 20，说明空方趋势力度正在增强。",
+      rule: dmiRule(
+        "空方方向占优，并且趋势强度已经进入较强区间。",
+        "下跌趋势力量正在增强，走势偏弱，短线反弹可能仍容易被压制。",
+        "MDI > PDI；最近3根MDI连续上升2次；最近3根ADX连续上升2次；当前 ADX ≥ 50；当前 ADX > ADXR。",
+      ),
+    });
+  }
+  if (latestCross === "up") {
+    pushDmiTag(tags, {
+      label: "向上转势观察",
+      tone: "is-golden",
+      rule: dmiRule(
+        "PDI 刚上穿 MDI，多方开始接管方向。",
+        "多方开始接管方向，但尚未等同于趋势确认；若后续 ADX 继续抬升并站上强趋势区，信号可信度会更高。",
+        "当前 PDI > MDI，且上一根 PDI ≤ MDI。",
+      ),
+    });
+  }
+  if (latestCross === "down") {
+    pushDmiTag(tags, {
+      label: "向下转势观察",
+      tone: "is-death",
+      rule: dmiRule(
+        "MDI 刚上穿 PDI，空方开始接管方向。",
+        "空方开始接管方向，但尚未等同于趋势确认；若后续 ADX 继续抬升并站上强趋势区，走势转弱可信度会更高。",
+        "当前 MDI > PDI，且上一根 MDI ≤ PDI。",
+      ),
     });
   }
   if (dmiConsolidationCount(points) >= 2) {
     pushDmiTag(tags, {
       label: "盘整纠缠",
       tone: "is-neutral",
-      rule: "触发：DMI（N=14，M=6）最近 3 根中至少 2 根满足 ADX < 20、ADXR < 20、PDI 与 MDI 差值 ≤ 5，说明趋势方向不清晰。",
+      rule: dmiRule(
+        "多空方向线接近，且趋势强度偏弱。",
+        "当前更像无明确趋势或震荡整理，DMI 趋势标签参考价值下降。",
+        "最近3根中至少2根同时满足 ADX < 20、ADXR < 20、|PDI-MDI| ≤ 5。",
+      ),
     });
   }
-  if (pdi > mdi && adxReached25 && adxFalling && adx < adxr) {
+  if (adx >= 70 && pdi > mdi && mdi <= 10) {
     pushDmiTag(tags, {
-      label: "上涨趋势衰减",
-      tone: "is-death",
-      rule: "触发：DMI（N=14，M=6）中 PDI > MDI，但近期 ADX 曾 ≥ 25 后连续下降，且 ADX < ADXR，说明上涨趋势力度开始衰减。",
-    });
-  }
-  if (mdi > pdi && adxReached25 && adxFalling && adx < adxr) {
-    pushDmiTag(tags, {
-      label: "下跌趋势衰减",
+      label: "上涨单边极强",
       tone: "is-golden",
-      rule: "触发：DMI（N=14，M=6）中 MDI > PDI，但近期 ADX 曾 ≥ 25 后连续下降，且 ADX < ADXR，说明下跌趋势力度开始衰减。",
+      rule: dmiRule(
+        "多方高度占优，空方方向线极低，行情处于非常单边的上涨状态。",
+        "趋势可能继续，不代表马上反转；若后续 ADX 回落或 MDI 抬升，再重点观察回调风险。",
+        "当前 ADX ≥ 70；当前 PDI > MDI；当前 MDI ≤ 10。",
+      ),
+    });
+  }
+  if (adx >= 70 && mdi > pdi && pdi <= 10) {
+    pushDmiTag(tags, {
+      label: "下跌单边极强",
+      tone: "is-death",
+      rule: dmiRule(
+        "空方高度占优，多方方向线极低，行情处于非常单边的下跌状态。",
+        "趋势可能继续，不代表马上反弹；若后续 ADX 回落或 PDI 抬升，再重点观察反弹机会。",
+        "当前 ADX ≥ 70；当前 MDI > PDI；当前 PDI ≤ 10。",
+      ),
     });
   }
   if (pdi <= 5) {
     pushDmiTag(tags, {
       label: "多方动能极弱",
       tone: "is-death",
-      rule: "触发：DMI（N=14，M=6）中 PDI ≤ 5，说明当前多方推动力极弱。",
+      rule: dmiRule(
+        "多方方向运动处于极低水平。",
+        "不代表马上见底或反弹，只说明当前多方推动力很弱。",
+        "当前 PDI ≤ 5。",
+      ),
     });
   }
   if (mdi <= 5) {
     pushDmiTag(tags, {
       label: "空方动能极弱",
       tone: "is-golden",
-      rule: "触发：DMI（N=14，M=6）中 MDI ≤ 5，说明当前空方推动力极弱。",
+      rule: dmiRule(
+        "空方方向运动处于极低水平。",
+        "不代表马上见顶或下跌，只说明当前空方推动力很弱。",
+        "当前 MDI ≤ 5。",
+      ),
     });
   }
   if (
@@ -578,17 +643,26 @@ function dmiTagsFor(
     && pdi <= 5
     && mdiFalling
     && adxFalling
+    && adx < adxr
   ) {
     pushDmiTag(tags, {
       label: "超跌反弹观察",
       tone: "is-golden",
-      rule: "触发：DMI（N=14，M=6）叠加 PSY ≤ 25，同时 PDI ≤ 5、MDI 连续下降、ADX 连续下降，说明超跌后空方动能衰减，可观察反弹。",
+      rule: dmiRule(
+        "情绪与多方力量都处于偏弱状态，但空方力量和趋势强度正在减弱。",
+        "可观察反弹条件是否继续改善，不代表已经见底或可以直接抄底。",
+        "PSY ≤ 25；当前 PDI ≤ 5；最近3根MDI连续下降2次；最近3根ADX连续下降2次；当前 ADX < ADXR。",
+      ),
     });
   }
 
   return tags.length > 0
     ? tags
-    : [{ label: "无明显 DMI 标签", tone: "is-muted", rule: "触发：当前 DMI（N=14，M=6）未满足趋势增强、趋势衰减、盘整纠缠或动能极弱规则。" }];
+    : [{ label: "无明显 DMI 标签", tone: "is-muted", rule: dmiRule(
+      "当前 DMI 没有触发我们定义的重点状态。",
+      "先按无明显趋势信号处理，继续观察 PDI、MDI 交叉和 ADX 强弱变化。",
+      "当前 DMI（N=14，M=6）未满足趋势增强、转势观察、单边极强、盘整纠缠、动能极弱或指标联动规则。",
+    ) }];
 }
 
 function isRecentIndicatorEvent(recentDays: number | null | undefined) {
@@ -1587,73 +1661,6 @@ export function StockDetailPage() {
 	            <div className="indicator-state">暂无 KDJ 指标</div>
 	          )}
 	        </article>
-	        <article className="indicator-card psy-card">
-	          <header>
-	            <div>
-	              <h2>PSY 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
-	            </div>
-	            <strong className={`indicator-quality ${psySummary?.quality ?? "pending"}`}>
-	              {psyQualityLabel(psySummary?.quality)}
-	            </strong>
-	          </header>
-
-	          {psyLoading && !matchingPsy ? (
-	            <div className="indicator-state" role="status">正在计算 PSY…</div>
-	          ) : psyError && !matchingPsy ? (
-	            <div className="indicator-state is-error" role="alert">{psyError}</div>
-	          ) : psySummary ? (
-	            <>
-	              <section className="indicator-result-group" aria-label="PSY 标签">
-	                <span>PSY 标签</span>
-	                <div className="indicator-result-tags">
-	                  <IndicatorTag
-	                    label={psySignal ?? "近 5 日暂无穿越 50"}
-	                    tone={psySignal ? psySignalTone(psySummary.signal_type) : "is-muted"}
-	                    rule={psySignalRule(psySummary.signal_type)}
-	                  />
-	                </div>
-	              </section>
-	              {psyError && <span className="indicator-refresh-note" role="alert">{psyError}</span>}
-	            </>
-	          ) : (
-	            <div className="indicator-state">暂无 PSY 指标</div>
-	          )}
-	        </article>
-	        <article className="indicator-card dmi-card">
-	          <header>
-	            <div>
-	              <h2>DMI 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
-	            </div>
-	            <strong className={`indicator-quality ${dmiSummary?.quality ?? "pending"}`}>
-	              {dmiQualityLabel(dmiSummary?.quality)}
-	            </strong>
-	          </header>
-
-	          {dmiLoading && !matchingDmi ? (
-	            <div className="indicator-state" role="status">正在计算 DMI…</div>
-	          ) : dmiError && !matchingDmi ? (
-	            <div className="indicator-state is-error" role="alert">{dmiError}</div>
-	          ) : dmiSummary ? (
-	            <>
-	              <section className="indicator-result-group" aria-label="DMI 标签">
-	                <span>DMI 标签</span>
-	                <div className="indicator-result-tags">
-	                  {dmiTags.map((tag) => (
-	                    <IndicatorTag
-	                      key={tag.label}
-	                      label={tag.label}
-	                      tone={tag.tone}
-	                      rule={tag.rule}
-	                    />
-	                  ))}
-	                </div>
-	              </section>
-	              {dmiError && <span className="indicator-refresh-note" role="alert">{dmiError}</span>}
-	            </>
-	          ) : (
-	            <div className="indicator-state">暂无 DMI 指标</div>
-	          )}
-	        </article>
 	        <article className="indicator-card boll-card">
           <header>
             <div>
@@ -1776,6 +1783,73 @@ export function StockDetailPage() {
             </section>
           ) : (
             <div className="indicator-state">暂无 BBIBOLL 指标</div>
+          )}
+        </article>
+        <article className="indicator-card psy-card">
+          <header>
+            <div>
+              <h2>PSY 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+            </div>
+            <strong className={`indicator-quality ${psySummary?.quality ?? "pending"}`}>
+              {psyQualityLabel(psySummary?.quality)}
+            </strong>
+          </header>
+
+          {psyLoading && !matchingPsy ? (
+            <div className="indicator-state" role="status">正在计算 PSY…</div>
+          ) : psyError && !matchingPsy ? (
+            <div className="indicator-state is-error" role="alert">{psyError}</div>
+          ) : psySummary ? (
+            <>
+              <section className="indicator-result-group" aria-label="PSY 标签">
+                <span>PSY 标签</span>
+                <div className="indicator-result-tags">
+                  <IndicatorTag
+                    label={psySignal ?? "近 5 日暂无穿越 50"}
+                    tone={psySignal ? psySignalTone(psySummary.signal_type) : "is-muted"}
+                    rule={psySignalRule(psySummary.signal_type)}
+                  />
+                </div>
+              </section>
+              {psyError && <span className="indicator-refresh-note" role="alert">{psyError}</span>}
+            </>
+          ) : (
+            <div className="indicator-state">暂无 PSY 指标</div>
+          )}
+        </article>
+        <article className="indicator-card dmi-card">
+          <header>
+            <div>
+              <h2>DMI 指标 · {indicatorPeriodLabel(selectedPeriod)}</h2>
+            </div>
+            <strong className={`indicator-quality ${dmiSummary?.quality ?? "pending"}`}>
+              {dmiQualityLabel(dmiSummary?.quality)}
+            </strong>
+          </header>
+
+          {dmiLoading && !matchingDmi ? (
+            <div className="indicator-state" role="status">正在计算 DMI…</div>
+          ) : dmiError && !matchingDmi ? (
+            <div className="indicator-state is-error" role="alert">{dmiError}</div>
+          ) : dmiSummary ? (
+            <>
+              <section className="indicator-result-group" aria-label="DMI 标签">
+                <span>DMI 标签</span>
+                <div className="indicator-result-tags">
+                  {dmiTags.map((tag) => (
+                    <IndicatorTag
+                      key={tag.label}
+                      label={tag.label}
+                      tone={tag.tone}
+                      rule={tag.rule}
+                    />
+                  ))}
+                </div>
+              </section>
+              {dmiError && <span className="indicator-refresh-note" role="alert">{dmiError}</span>}
+            </>
+          ) : (
+            <div className="indicator-state">暂无 DMI 指标</div>
           )}
         </article>
         <p className="indicator-disclaimer">
