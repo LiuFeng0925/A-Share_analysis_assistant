@@ -2,11 +2,13 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import pytest
 import requests
 
 import a_share_radar.data_sources.akshare_source as source_module
 from a_share_radar.data_sources.akshare_source import AkshareSource, _number
 from a_share_radar.domain.models import Market, QualityStatus
+from a_share_radar.services.bar_service import BarService
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -169,6 +171,107 @@ async def test_fetch_daily_bars_uses_tencent_daily_source(monkeypatch):
     assert batch.bars[0].amount == 3_721_211_700.0
 
 
+def _mixed_history_frame(
+    valid_date: str = "2020-01-01", bad_date: str = "2020-01-02"
+) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "date": valid_date,
+                "open": 10.1,
+                "close": 10.2,
+                "high": 10.3,
+                "low": 10.0,
+                "volume": 100_000.0,
+                "amount": 1_020_000.0,
+            },
+            {
+                "date": bad_date,
+                "open": 0,
+                "close": 10.2,
+                "high": 10.3,
+                "low": 10.0,
+                "volume": 100_000.0,
+                "amount": 1_020_000.0,
+            },
+        ]
+    )
+
+
+async def test_mixed_history_batch_keeps_valid_complete_bar_quality_ok(monkeypatch):
+    monkeypatch.setattr(
+        source_module.ak,
+        "stock_zh_a_hist_tx",
+        lambda **kwargs: _mixed_history_frame(),
+    )
+
+    batch = await AkshareSource().fetch_daily_bars(
+        "600519", date(2020, 1, 1), date(2020, 1, 2), "1d", "qfq"
+    )
+
+    assert batch.quality_status is QualityStatus.PARTIAL
+    assert batch.invalid_row_count == 1
+    assert len(batch.bars) == 1
+    assert batch.bars[0].is_complete is True
+    assert batch.bars[0].quality_status is QualityStatus.OK
+
+
+@pytest.mark.parametrize(
+    ("period", "end", "valid_date", "bad_date"),
+    [
+        ("1w", date(2020, 1, 5), "2020-01-03", "2020-01-04"),
+        ("1mo", date(2020, 1, 31), "2020-01-31", "2020-01-30"),
+    ],
+)
+async def test_real_mixed_weekly_and_monthly_batches_restamp_valid_tail_as_ok(
+    monkeypatch, period, end, valid_date, bad_date
+):
+    monkeypatch.setattr(
+        source_module.ak,
+        "stock_zh_a_hist",
+        lambda **kwargs: _mixed_history_frame(valid_date, bad_date),
+    )
+
+    batch = await AkshareSource().fetch_daily_bars(
+        "600519", date(2020, 1, 1), end, period, "qfq"
+    )
+
+    assert batch.quality_status is QualityStatus.PARTIAL
+    assert batch.invalid_row_count == 1
+    assert len(batch.bars) == 1
+    assert batch.bars[0].is_complete is True
+    assert batch.bars[0].quality_status is QualityStatus.OK
+
+
+async def test_bar_service_reuses_valid_period_from_real_mixed_history_batch(
+    repository, monkeypatch
+):
+    requests: list[tuple[str, str]] = []
+
+    def fetch_tencent(**kwargs):
+        requests.append((kwargs["start_date"], kwargs["end_date"]))
+        return _mixed_history_frame()
+
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", fetch_tencent)
+    service = BarService(AkshareSource(), repository, history_days=60)
+    request = (
+        Market.SH,
+        "600519",
+        date(2020, 1, 1),
+        date(2020, 1, 2),
+        "1d",
+        "qfq",
+    )
+
+    await service._fetch_daily_provider(*request)
+    await service._fetch_daily_provider(*request)
+    audit = repository.latest_bar_ingestion(Market.SH, "600519", "1d", "qfq")
+
+    assert requests == [("20200101", "20200102"), ("20200102", "20200102")]
+    assert audit is not None
+    assert audit.quality_status == "partial"
+
+
 async def test_fetch_minute_bars_uses_sina_minute_source(monkeypatch):
     calls: list[tuple[str, dict[str, object]]] = []
 
@@ -323,6 +426,15 @@ def test_minute_normalization_filters_zero_ohlc_bad_bar():
                 "成交量": 1_000,
                 "成交额": 1_020_000.0,
             },
+            {
+                "时间": "2026-08-04 10:33:00",
+                "开盘": 10.2,
+                "收盘": 10.25,
+                "最高": 10.3,
+                "最低": 10.1,
+                "成交量": 1_000,
+                "成交额": 1_025_000.0,
+            },
         ]
     )
 
@@ -334,5 +446,8 @@ def test_minute_normalization_filters_zero_ohlc_bad_bar():
         acquired_at=datetime(2026, 8, 4, 10, 33, tzinfo=TZ),
     )
 
-    assert [bar.bar_time.minute for bar in bars] == [31]
-    assert bars[0].quality_status is QualityStatus.PARTIAL
+    assert [bar.bar_time.minute for bar in bars] == [31, 33]
+    assert [bar.quality_status for bar in bars] == [
+        QualityStatus.OK,
+        QualityStatus.PARTIAL,
+    ]

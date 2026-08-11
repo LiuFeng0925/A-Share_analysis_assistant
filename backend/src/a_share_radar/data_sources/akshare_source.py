@@ -144,9 +144,7 @@ def _restamp_bars(bars: list[Bar], acquired_at: datetime) -> list[Bar]:
                 bar,
                 acquired_at=acquired_at,
                 is_complete=complete,
-                quality_status=(
-                    bar.quality_status if complete else QualityStatus.PARTIAL
-                ),
+                quality_status=(QualityStatus.OK if complete else QualityStatus.PARTIAL),
             )
         )
     return stamped
@@ -280,7 +278,6 @@ class AkshareSource:
         resolved_acquired_at = acquired_at or datetime.now(SHANGHAI)
         resolved_source = source or cls.name
         result: list[Bar] = []
-        batch_is_partial = False
         for row in frame.to_dict("records"):
             try:
                 raw_time = _field(row, "时间", "day", "date", "datetime")
@@ -306,11 +303,9 @@ class AkshareSource:
                     raise ValueError("成交量或成交额不合法")
             except (KeyError, TypeError, ValueError, OverflowError):
                 logger.warning("过滤分钟 K 线字段异常：%s %s", code, row.get("时间"))
-                batch_is_partial = True
                 continue
             if not _valid_ohlc(open_price, high_price, low_price, close_price):
                 logger.warning("过滤分钟 K 线坏柱：%s %s", code, bar_time.isoformat())
-                batch_is_partial = True
                 continue
             is_complete = bar_is_complete(
                 period, bar_time, resolved_acquired_at.astimezone(SHANGHAI)
@@ -334,8 +329,6 @@ class AkshareSource:
                     quality_status=(QualityStatus.OK if is_complete else QualityStatus.PARTIAL),
                 )
             )
-        if batch_is_partial:
-            return [replace(bar, quality_status=QualityStatus.PARTIAL) for bar in result]
         return result
 
     async def fetch_market_snapshot(
@@ -484,7 +477,6 @@ class AkshareSource:
         resolved_acquired_at = acquired_at or datetime.now(SHANGHAI)
         resolved_source = source or cls.name
         result: list[Bar] = []
-        batch_is_partial = False
         for row in frame.to_dict("records"):
             try:
                 bar_time = datetime.combine(
@@ -513,11 +505,9 @@ class AkshareSource:
                     raise ValueError("成交量或成交额不合法")
             except (KeyError, TypeError, ValueError, OverflowError):
                 logger.warning("过滤历史 K 线字段异常：%s %s", code, row.get("日期"))
-                batch_is_partial = True
                 continue
             if not _valid_ohlc(open_price, high_price, low_price, close_price):
                 logger.warning("过滤历史 K 线坏柱：%s %s", code, bar_time.date())
-                batch_is_partial = True
                 continue
             is_complete = bar_is_complete(
                 period, bar_time, resolved_acquired_at.astimezone(SHANGHAI)
@@ -541,8 +531,6 @@ class AkshareSource:
                     quality_status=(QualityStatus.OK if is_complete else QualityStatus.PARTIAL),
                 )
             )
-        if batch_is_partial:
-            return [replace(bar, quality_status=QualityStatus.PARTIAL) for bar in result]
         return result
 
     async def fetch_daily_bars(
