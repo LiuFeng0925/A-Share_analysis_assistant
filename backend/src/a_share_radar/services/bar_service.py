@@ -1,15 +1,20 @@
 import asyncio
 import logging
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from time import monotonic
 from zoneinfo import ZoneInfo
 
 from a_share_radar.data_sources.protocol import MarketDataSource
 from a_share_radar.domain.bar_completion import DAILY_FINAL_TIME, bar_is_complete
+from a_share_radar.domain.cache_state import (
+    BarSeriesKey,
+    BarSeriesState,
+    RefreshPriority,
+    RefreshStatus,
+)
 from a_share_radar.domain.models import Bar, BarFetchBatch, Market, QualityStatus, Stock
+from a_share_radar.services.refresh_coordinator import RefreshCoordinator, RefreshKey
 from a_share_radar.storage.repository import (
     BarIngestionAudit,
     MarketRepository,
@@ -33,6 +38,7 @@ ADJUSTMENTS = {"none", "qfq", "hfq"}
 _EARLIEST_BAR_TIME = datetime(1990, 1, 1, tzinfo=SHANGHAI)
 _PROVIDER_LOCK_STRIPES = 256
 _HISTORY_HEAD_GAP_TOLERANCE_DAYS = {"1d": 7, "1w": 14, "1mo": 45}
+_DYNAMIC_BAR_TTL_SECONDS = 60
 
 
 class BarQueryValidationError(ValueError):
@@ -41,6 +47,13 @@ class BarQueryValidationError(ValueError):
 
 class BarStockNotFoundError(LookupError):
     """K 线查询指定的股票不在本地主数据中。"""
+
+
+@dataclass(frozen=True, slots=True)
+class CachedBarSeries:
+    bars: tuple[Bar, ...]
+    state: BarSeriesState
+    cache_hit: bool
 
 
 async def _run_repository_call[Result](
@@ -56,13 +69,6 @@ async def _run_repository_call[Result](
         raise
 
 
-@dataclass(frozen=True, slots=True)
-class _RecentResult:
-    expires_at: float
-    bars: tuple[Bar, ...]
-
-
-QueryKey = tuple[Market, str, str, str, str]
 DailyKey = tuple[Market, str]
 RangeValue = date | datetime
 ProviderSeriesKey = tuple[str, Market, str, str, str]
@@ -81,6 +87,7 @@ class BarService:
         query_cache_max_entries: int = 256,
         range_recheck_seconds: float = 7 * 24 * 60 * 60,
         now_provider: Callable[[], datetime] | None = None,
+        coordinator: RefreshCoordinator | None = None,
     ) -> None:
         self.source = source
         self.repository = repository
@@ -93,23 +100,21 @@ class BarService:
         self.query_cache_max_entries = query_cache_max_entries
         self.range_recheck_seconds = range_recheck_seconds
         self.now_provider = now_provider or (lambda: datetime.now(SHANGHAI))
-        self._inflight: dict[QueryKey, asyncio.Task[list[Bar]]] = {}
+        self.coordinator = coordinator or RefreshCoordinator(worker_count=2)
         self._daily_inflight: dict[DailyKey, asyncio.Task[list[Bar]]] = {}
         self._provider_inflight: set[asyncio.Task[list[Bar]]] = set()
         self._provider_locks = tuple(
             asyncio.Lock() for _ in range(_PROVIDER_LOCK_STRIPES)
         )
-        self._recent: OrderedDict[QueryKey, _RecentResult] = OrderedDict()
         self._closed = False
 
     @property
     def inflight_count(self) -> int:
-        return len(self._inflight) + len(self._daily_inflight)
+        return len(self._daily_inflight) + len(self._provider_inflight)
 
     @property
     def recent_cache_size(self) -> int:
-        self._prune_recent(monotonic())
-        return len(self._recent)
+        return 0
 
     async def ensure_daily_history(self, stock: Stock, end_date: date) -> list[Bar]:
         if self._closed:
@@ -186,6 +191,121 @@ class BarService:
         adjustment: str,
         now: datetime,
     ) -> list[Bar]:
+        cached = await self.read_cached_bars(
+            market, code, period, range_name, adjustment, now
+        )
+        await self.request_refresh(
+            market, code, period, range_name, adjustment, now
+        )
+        return list(cached.bars)
+
+    async def read_cached_bars(
+        self,
+        market: Market,
+        code: str,
+        period: str,
+        range_name: str,
+        adjustment: str,
+        now: datetime,
+    ) -> CachedBarSeries:
+        await self._validate_query(market, code, period, range_name, adjustment, now)
+        start, end = self._range(now, range_name)
+        bars = await _run_repository_call(
+            self.repository.get_bars,
+            market,
+            code,
+            period,
+            start,
+            self._storage_end(period, end),
+            adjustment,
+        )
+        key = BarSeriesKey(market, code, period, adjustment)
+        state = await _run_repository_call(self.repository.get_bar_series_state, key)
+        if state is None:
+            state = BarSeriesState(
+                key=key,
+                bar_version=0,
+                last_completed_bar_time=None,
+                current_bar_time=None,
+                last_success_at=None,
+                quality_status=QualityStatus.PARTIAL,
+                refresh_status=RefreshStatus.PREPARING,
+                last_error=None,
+            )
+        return CachedBarSeries(tuple(bars), state, cache_hit=bool(bars))
+
+    async def refresh_bars(
+        self,
+        market: Market,
+        code: str,
+        period: str,
+        range_name: str,
+        adjustment: str,
+        now: datetime,
+    ) -> CachedBarSeries:
+        stock = await self._validate_query(
+            market, code, period, range_name, adjustment, now
+        )
+        key = BarSeriesKey(market, code, period, adjustment)
+        await _run_repository_call(self.repository.mark_bar_refreshing, key, now)
+        try:
+            bars = await self._query_bars(
+                market,
+                code,
+                period,
+                range_name,
+                adjustment,
+                now,
+                stock.list_date,
+            )
+            state = await _run_repository_call(
+                self.repository.commit_bars,
+                key,
+                bars,
+                now,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            await _run_repository_call(
+                self.repository.mark_bar_refresh_failed,
+                key,
+                now,
+                str(error) or type(error).__name__,
+            )
+            raise
+        return CachedBarSeries(tuple(bars), state, cache_hit=bool(bars))
+
+    async def request_refresh(
+        self,
+        market: Market,
+        code: str,
+        period: str,
+        range_name: str,
+        adjustment: str,
+        now: datetime,
+        priority: RefreshPriority = RefreshPriority.ACTIVE_DETAIL,
+    ) -> bool:
+        await self._validate_query(market, code, period, range_name, adjustment, now)
+        await self.coordinator.start()
+        refresh_key = RefreshKey("bars", market.value, code, period, adjustment)
+
+        async def operation() -> None:
+            await self.refresh_bars(
+                market, code, period, range_name, adjustment, now
+            )
+
+        return await self.coordinator.submit(refresh_key, priority, operation)
+
+    async def _validate_query(
+        self,
+        market: Market,
+        code: str,
+        period: str,
+        range_name: str,
+        adjustment: str,
+        now: datetime,
+    ) -> Stock:
         self._validate(period, range_name, adjustment)
         if self._closed:
             raise RuntimeError("K 线服务已关闭")
@@ -196,67 +316,15 @@ class BarService:
         stock = await _run_repository_call(self.repository.get_stock, market, code)
         if stock is None:
             raise BarStockNotFoundError("未找到该股票")
-        key = (market, code, period, range_name, adjustment)
-        current_monotonic = monotonic()
-        self._prune_recent(current_monotonic)
-        recent = self._recent.get(key)
-        if recent is not None:
-            self._recent.move_to_end(key)
-            return list(recent.bars)
+        return stock
 
-        task = self._inflight.get(key)
-        if task is None:
-            task = asyncio.create_task(
-                self._query_and_cache(
-                    key,
-                    market,
-                    code,
-                    period,
-                    range_name,
-                    adjustment,
-                    now,
-                    stock.list_date,
-                )
-            )
-            self._inflight[key] = task
-            task.add_done_callback(
-                lambda completed, key=key: self._discard_query_task(key, completed)
-            )
-        return list(await asyncio.shield(task))
-
-    def _discard_query_task(self, key: QueryKey, completed: asyncio.Task[list[Bar]]) -> None:
-        if self._inflight.get(key) is completed:
-            del self._inflight[key]
-        if not completed.cancelled():
-            completed.exception()
-
-    async def _query_and_cache(
-        self,
-        key: QueryKey,
-        market: Market,
-        code: str,
-        period: str,
-        range_name: str,
-        adjustment: str,
-        now: datetime,
-        list_date: date | None,
-    ) -> list[Bar]:
-        bars = await self._query_bars(
-            market, code, period, range_name, adjustment, now, list_date
+    @staticmethod
+    def _storage_end(period: str, end: datetime) -> datetime:
+        return (
+            end
+            if period.endswith("m")
+            else datetime.combine(end.date(), time(23, 59, 59), tzinfo=SHANGHAI)
         )
-        self._recent[key] = _RecentResult(monotonic() + self.query_ttl_seconds, tuple(bars))
-        self._recent.move_to_end(key)
-        self._prune_recent(monotonic())
-        return bars
-
-    def _prune_recent(self, at: float) -> None:
-        expired = [
-            key for key, result in self._recent.items() if result.expires_at < at
-        ]
-        for key in expired:
-            self._recent.pop(key, None)
-        while len(self._recent) > self.query_cache_max_entries:
-            self._recent.popitem(last=False)
 
     async def _query_bars(
         self,
@@ -269,11 +337,7 @@ class BarService:
         list_date: date | None,
     ) -> list[Bar]:
         start, end = self._range(now, range_name)
-        storage_end = (
-            end
-            if period.endswith("m")
-            else datetime.combine(end.date(), time(23, 59, 59), tzinfo=SHANGHAI)
-        )
+        storage_end = self._storage_end(period, end)
         cached = await _run_repository_call(
             self.repository.get_bars,
             market,
@@ -288,23 +352,17 @@ class BarService:
                 market, code, period, adjustment, start, end, cached
             )
         else:
-            fetched: list[Bar] = []
-            try:
-                fetched = await self._fetch_history_increment(
-                    market,
-                    code,
-                    period,
-                    adjustment,
-                    start,
-                    end,
-                    cached,
-                    now,
-                    list_date,
-                )
-            except Exception:
-                if not cached:
-                    raise
-                logger.exception("历史 K 线增量抓取失败，返回本地缓存")
+            fetched = await self._fetch_history_increment(
+                market,
+                code,
+                period,
+                adjustment,
+                start,
+                end,
+                cached,
+                now,
+                list_date,
+            )
             if period == "1d":
                 await self._fill_daily_bar_from_latest_quote_if_lagged(
                     market, code, adjustment, start, end, cached, fetched, now
@@ -331,23 +389,39 @@ class BarService:
     ) -> list[Bar]:
         fetch_start = start
         if cached:
+            if self._minute_cache_covers_closed_session(cached[-1], end):
+                return []
+            acquired_at = cached[-1].acquired_at or cached[-1].bar_time
+            if acquired_at > end - timedelta(seconds=_DYNAMIC_BAR_TTL_SECONDS):
+                return []
             overlap = timedelta(minutes=int(period.removesuffix("m")))
             fetch_start = max(start, cached[-1].bar_time - overlap)
-        try:
-            return await self._fetch_minute_provider(
-                market,
-                code,
-                fetch_start,
-                end,
-                period,
-                adjustment,
-            )
-        except Exception:
-            if cached:
-                logger.exception("分钟 K 线增量抓取失败，返回本地缓存")
-                return []
-            logger.exception("分钟 K 线增量抓取失败且本地无缓存，返回空结果")
-            return []
+        return await self._fetch_minute_provider(
+            market,
+            code,
+            fetch_start,
+            end,
+            period,
+            adjustment,
+        )
+
+    @staticmethod
+    def _minute_cache_covers_closed_session(tail: Bar, end: datetime) -> bool:
+        localized_end = end.astimezone(SHANGHAI)
+        session_end: time | None = None
+        if localized_end.time() >= time(15, 0):
+            session_end = time(15, 0)
+        elif time(11, 30) <= localized_end.time() < time(13, 0):
+            session_end = time(11, 30)
+        if session_end is None:
+            return False
+        localized_tail = tail.bar_time.astimezone(SHANGHAI)
+        return (
+            tail.is_complete
+            and tail.quality_status is QualityStatus.OK
+            and localized_tail.date() == localized_end.date()
+            and localized_tail.time() >= session_end
+        )
 
     async def _fetch_history_increment(
         self,
@@ -394,6 +468,13 @@ class BarService:
 
             tail = cached[-1]
             if period == "1d":
+                acquired_at = tail.acquired_at or tail.bar_time
+                if (
+                    not tail.is_complete
+                    and acquired_at
+                    > now - timedelta(seconds=_DYNAMIC_BAR_TTL_SECONDS)
+                ):
+                    return []
                 if tail.quality_status is not QualityStatus.OK:
                     fetch_start = tail.bar_time.date()
                 elif tail.bar_time.date() < end.date():
@@ -404,7 +485,9 @@ class BarService:
                     return []
             else:
                 acquired_at = tail.acquired_at or tail.bar_time
-                if acquired_at >= now - timedelta(seconds=self.query_ttl_seconds):
+                if acquired_at >= now - timedelta(
+                    seconds=_DYNAMIC_BAR_TTL_SECONDS
+                ):
                     return []
                 overlap_days = 7 if period == "1w" else 31
                 fetch_start = max(
@@ -458,7 +541,12 @@ class BarService:
                 market, code, adjustment, start, end, cached, fetched, now, latest_quote
             )
         if supplemental is not None:
-            await _run_repository_call(self.repository.upsert_bars, [supplemental])
+            await _run_repository_call(
+                self.repository.commit_bars,
+                BarSeriesKey(market, code, "1d", adjustment),
+                [supplemental],
+                supplemental.acquired_at or now,
+            )
 
     async def _daily_bar_from_intraday_minutes_if_lagged(
         self,
@@ -904,7 +992,12 @@ class BarService:
             if any(bar.quality_status is not QualityStatus.OK for bar in bars)
             else batch.quality_status
         )
-        await _run_repository_call(self.repository.upsert_bars, bars)
+        await _run_repository_call(
+            self.repository.commit_bars,
+            BarSeriesKey(market, code, period, adjustment),
+            bars,
+            batch.acquired_at,
+        )
         market_time = max((bar.bar_time for bar in bars), default=None)
         range_start, range_end = self._storage_range(kind, start, end)
         expires_at = self._range_expires_at(
@@ -915,18 +1008,25 @@ class BarService:
             quality_status,
         )
         confirmed_ranges = None
-        if (
-            kind == "history"
-            and period == "1d"
-            and bars
-            and quality_status is QualityStatus.OK
-        ):
-            confirmed_ranges = tuple(
-                self._storage_range(
-                    "history", bar.bar_time.date(), bar.bar_time.date()
+        if kind == "history" and period == "1d" and bars:
+            reusable_ranges = tuple(
+                (
+                    *self._storage_range(
+                        "history", bar.bar_time.date(), bar.bar_time.date()
+                    ),
+                    self._range_expires_at(
+                        "history",
+                        "1d",
+                        bar.bar_time.date(),
+                        batch.acquired_at,
+                        QualityStatus.OK,
+                    ),
                 )
                 for bar in bars
+                if bar.is_complete and bar.quality_status is QualityStatus.OK
             )
+            if reusable_ranges:
+                confirmed_ranges = reusable_ranges
         await _run_repository_call(
             self.repository.record_bar_ingestion,
             market=market,
@@ -964,7 +1064,7 @@ class BarService:
         ttl_seconds = (
             self.range_recheck_seconds
             if self._is_range_tail_closed(kind, period, end, acquired_at)
-            else self.query_ttl_seconds
+            else _DYNAMIC_BAR_TTL_SECONDS
         )
         return acquired_at + timedelta(seconds=ttl_seconds)
 
@@ -1129,9 +1229,9 @@ class BarService:
 
     async def close(self) -> None:
         self._closed = True
+        await self.coordinator.close()
         tasks = list(
             {
-                *self._inflight.values(),
                 *self._daily_inflight.values(),
                 *self._provider_inflight,
             }
@@ -1140,7 +1240,6 @@ class BarService:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        self._recent.clear()
 
     @staticmethod
     def _validate(period: str, range_name: str, adjustment: str) -> None:

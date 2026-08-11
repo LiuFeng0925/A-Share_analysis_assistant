@@ -191,9 +191,11 @@ async def test_bar_series_last_update_uses_acquisition_time(
     app_with_fixture_data, fake_source
 ):
     acquired_at = datetime(2026, 8, 4, 10, 31, 30, tzinfo=TZ)
-    fake_source.bar_rows[0] = replace(
+    cached_bar = replace(
         fake_source.bar_rows[0], acquired_at=acquired_at
     )
+    fake_source.bar_rows[0] = cached_bar
+    app_with_fixture_data.state.repository.upsert_bars([cached_bar])
 
     response = await get(
         app_with_fixture_data,
@@ -336,6 +338,12 @@ async def test_upstream_value_error_returns_empty_bars_without_leaking_detail(
             "/api/stocks/SZ/000001/bars",
             params={"period": "1m", "range": "today"},
         )
+        await app_with_fixture_data.state.bar_service.coordinator.join()
+        response = await client.get(
+            "/api/stocks/SZ/000001/bars",
+            params={"period": "1m", "range": "today"},
+        )
+        await app_with_fixture_data.state.bar_service.coordinator.join()
 
     body = response.json()
     assert response.status_code == 200

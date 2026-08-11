@@ -114,14 +114,16 @@ async def test_completion_uses_provider_end_label_and_bar_acquisition_time(
     fake_source.bar_rows = [bar]
     service = BarService(fake_source, repository, history_days=60)
 
-    bars = await service.get_bars(
-        Market.SH,
-        "600519",
-        "1m",
-        "today",
-        "none",
-        datetime(2026, 8, 4, 10, 32, 5, tzinfo=TZ),
-    )
+    bars = (
+        await service.refresh_bars(
+            Market.SH,
+            "600519",
+            "1m",
+            "today",
+            "none",
+            datetime(2026, 8, 4, 10, 32, 5, tzinfo=TZ),
+        )
+    ).bars
 
     assert bars[-1].is_complete is True
     assert bars[-1].quality_status is QualityStatus.OK
@@ -163,7 +165,7 @@ async def test_background_and_detail_share_same_daily_provider_request(
     )
     await started.wait()
     detail = asyncio.create_task(
-        service.get_bars(
+        service.refresh_bars(
             Market.SH,
             "600519",
             "1d",
@@ -209,7 +211,7 @@ async def test_close_waits_until_real_akshare_provider_thread_finishes(
     )
     service = BarService(AkshareSource(), repository, history_days=60)
     query = asyncio.create_task(
-        service.get_bars(
+        service.refresh_bars(
             Market.SZ,
             "000001",
             "1m",
@@ -246,7 +248,7 @@ async def test_recent_query_cache_is_globally_pruned_and_bounded(
     now = datetime(2026, 8, 4, 10, 32, tzinfo=TZ)
 
     for index in range(12):
-        await service.get_bars(
+        await service.read_cached_bars(
             Market.SZ,
             f"{index:06d}",
             "1m",
@@ -255,7 +257,7 @@ async def test_recent_query_cache_is_globally_pruned_and_bounded(
             now,
         )
 
-    assert service.recent_cache_size == 3
+    assert service.recent_cache_size == 0
 
 
 async def test_all_bad_bars_leave_partial_ingestion_audit(
@@ -279,19 +281,21 @@ async def test_all_bad_bars_leave_partial_ingestion_audit(
     )
     service = BarService(AkshareSource(), repository, history_days=60)
 
-    bars = await service.get_bars(
-        Market.SZ,
-        "000001",
-        "1m",
-        "today",
-        "none",
-        datetime(2026, 8, 4, 10, 32, tzinfo=TZ),
-    )
+    bars = (
+        await service.refresh_bars(
+            Market.SZ,
+            "000001",
+            "1m",
+            "today",
+            "none",
+            datetime(2026, 8, 4, 10, 32, tzinfo=TZ),
+        )
+    ).bars
     audit = repository.latest_bar_ingestion(
         Market.SZ, "000001", "1m", "none"
     )
 
-    assert bars == []
+    assert bars == ()
     assert audit is not None
     assert audit.quality_status == "partial"
     assert audit.raw_row_count == 1
@@ -331,6 +335,12 @@ async def test_all_bad_bar_api_reports_partial_instead_of_never_fetched(
             "/api/stocks/SZ/000001/bars",
             params={"period": "1m", "range": "today", "adjustment": "none"},
         )
+        await app.state.bar_service.coordinator.join()
+        response = await client.get(
+            "/api/stocks/SZ/000001/bars",
+            params={"period": "1m", "range": "today", "adjustment": "none"},
+        )
+        await app.state.bar_service.coordinator.join()
 
     assert response.status_code == 200
     body = response.json()
@@ -364,19 +374,21 @@ async def test_non_numeric_bad_bar_is_counted_as_partial_instead_of_error(
     )
     service = BarService(AkshareSource(), repository, history_days=60)
 
-    bars = await service.get_bars(
-        Market.SZ,
-        "000001",
-        "1m",
-        "today",
-        "none",
-        datetime(2026, 8, 4, 10, 32, tzinfo=TZ),
-    )
+    bars = (
+        await service.refresh_bars(
+            Market.SZ,
+            "000001",
+            "1m",
+            "today",
+            "none",
+            datetime(2026, 8, 4, 10, 32, tzinfo=TZ),
+        )
+    ).bars
     audit = repository.latest_bar_ingestion(
         Market.SZ, "000001", "1m", "none"
     )
 
-    assert bars == []
+    assert bars == ()
     assert audit is not None
     assert audit.status == "success"
     assert audit.quality_status == "partial"

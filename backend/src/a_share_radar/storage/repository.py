@@ -620,7 +620,10 @@ class MarketRepository:
         range_start: datetime | None = None,
         range_end: datetime | None = None,
         expires_at: datetime | None = None,
-        confirmed_ranges: Iterable[tuple[datetime, datetime]] | None = None,
+        confirmed_ranges: Iterable[
+            tuple[datetime, datetime] | tuple[datetime, datetime, datetime]
+        ]
+        | None = None,
     ) -> None:
         with self.database.lock:
             connection = self.database.connection
@@ -662,20 +665,38 @@ class MarketRepository:
                             (
                                 range_start,
                                 range_end,
+                                expires_at or acquired_at,
                                 self._bar_range_status(
                                     status, quality_status, valid_row_count
                                 ),
                                 raw_row_count,
                                 valid_row_count,
                                 invalid_row_count,
+                                quality_status,
                             )
                         ]
                     )
                 else:
-                    range_rows = [
-                        (confirmed_start, confirmed_end, "success", 1, 1, 0)
-                        for confirmed_start, confirmed_end in confirmed_ranges
-                    ]
+                    range_rows = []
+                    for confirmed_range in confirmed_ranges:
+                        confirmed_start, confirmed_end, *expiry_values = confirmed_range
+                        confirmed_expires_at = (
+                            expiry_values[0]
+                            if expiry_values
+                            else expires_at or acquired_at
+                        )
+                        range_rows.append(
+                            (
+                                confirmed_start,
+                                confirmed_end,
+                                confirmed_expires_at,
+                                "success",
+                                1,
+                                1,
+                                0,
+                                QualityStatus.OK.value,
+                            )
+                        )
                 if range_rows:
                     connection.executemany(
                         """
@@ -706,10 +727,10 @@ class MarketRepository:
                                 confirmed_start,
                                 confirmed_end,
                                 acquired_at,
-                                expires_at or acquired_at,
+                                confirmed_expires_at,
                                 source,
                                 range_status,
-                                quality_status,
+                                confirmed_quality_status,
                                 confirmed_raw_count,
                                 confirmed_valid_count,
                                 confirmed_invalid_count,
@@ -717,10 +738,12 @@ class MarketRepository:
                             for (
                                 confirmed_start,
                                 confirmed_end,
+                                confirmed_expires_at,
                                 range_status,
                                 confirmed_raw_count,
                                 confirmed_valid_count,
                                 confirmed_invalid_count,
+                                confirmed_quality_status,
                             ) in range_rows
                         ],
                     )

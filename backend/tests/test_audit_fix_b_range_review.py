@@ -372,7 +372,7 @@ async def test_empty_current_minute_range_refetches_late_bar_on_next_overlap(
         "1m",
         "none",
     )
-    clock[0] = datetime(2026, 8, 4, 10, 32, 5, tzinfo=TZ)
+    clock[0] = datetime(2026, 8, 4, 10, 32, 31, tzinfo=TZ)
     await service._fetch_minute_provider(
         Market.SH,
         "600519",
@@ -429,7 +429,7 @@ async def test_current_history_range_uses_short_expiry_even_when_empty(
         ).fetchone()
     assert datetime.fromisoformat(expires_text) - datetime.fromisoformat(
         checked_text
-    ) <= timedelta(seconds=5)
+    ) == timedelta(seconds=60)
 
 
 async def test_dynamic_minute_range_with_data_still_uses_short_expiry(
@@ -475,7 +475,7 @@ async def test_dynamic_minute_range_with_data_still_uses_short_expiry(
         ).fetchone()
     assert datetime.fromisoformat(expires_text) - datetime.fromisoformat(
         checked_text
-    ) <= timedelta(seconds=5)
+    ) == timedelta(seconds=60)
 
 
 async def test_60m_tail_refetches_late_bar_after_session_bucket_closes(
@@ -551,7 +551,7 @@ async def test_60m_tail_refetches_late_bar_after_session_bucket_closes(
         "qfq",
     )
 
-    assert first_ttl <= timedelta(seconds=5)
+    assert first_ttl == timedelta(seconds=60)
     assert calls == 2
     assert [bar.bar_time for bar in saved] == [late_bar.bar_time]
 
@@ -611,7 +611,7 @@ def test_minute_range_expiry_uses_a_share_trading_sessions(
         QualityStatus.OK,
     )
 
-    expected_seconds = 7 * 24 * 60 * 60 if expected_long_ttl else 2
+    expected_seconds = 7 * 24 * 60 * 60 if expected_long_ttl else 60
     assert expires_at - acquired_at == timedelta(seconds=expected_seconds)
 
 

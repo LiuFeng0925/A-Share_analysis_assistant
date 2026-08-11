@@ -140,14 +140,16 @@ async def test_daily_query_refreshes_stale_tail(repository, fake_source):
     fake_source.bar_rows = [_daily_bar(date(2026, 8, 4))]
     service = BarService(fake_source, repository, history_days=60)
 
-    bars = await service.get_bars(
-        Market.SH,
-        "600519",
-        "1d",
-        "5d",
-        "qfq",
-        datetime(2026, 8, 4, 15, 10, tzinfo=TZ),
-    )
+    bars = (
+        await service.refresh_bars(
+            Market.SH,
+            "600519",
+            "1d",
+            "5d",
+            "qfq",
+            datetime(2026, 8, 4, 15, 10, tzinfo=TZ),
+        )
+    ).bars
 
     assert fake_source.daily_requests[0].start == date(2026, 8, 4)
     assert bars[-1].bar_time.date() == date(2026, 8, 4)
@@ -165,16 +167,27 @@ async def test_daily_refresh_failure_returns_existing_cache(
     monkeypatch.setattr(fake_source, "fetch_daily_bars", fail)
     service = BarService(fake_source, repository, history_days=60)
 
-    bars = await service.get_bars(
-        Market.SH,
-        "600519",
-        "1d",
-        "5d",
-        "qfq",
-        datetime(2026, 8, 4, 15, 10, tzinfo=TZ),
-    )
+    with pytest.raises(RuntimeError, match="模拟日 K 上游失败"):
+        await service.refresh_bars(
+            Market.SH,
+            "600519",
+            "1d",
+            "5d",
+            "qfq",
+            datetime(2026, 8, 4, 15, 10, tzinfo=TZ),
+        )
+    bars = (
+        await service.read_cached_bars(
+            Market.SH,
+            "600519",
+            "1d",
+            "5d",
+            "qfq",
+            datetime(2026, 8, 4, 15, 10, tzinfo=TZ),
+        )
+    ).bars
 
-    assert bars == [cached]
+    assert bars == (cached,)
 
 
 async def test_service_preserves_partial_quality_reported_by_source(
@@ -188,14 +201,16 @@ async def test_service_preserves_partial_quality_reported_by_source(
     fake_source.bar_rows = [partial]
     service = BarService(fake_source, repository, history_days=60)
 
-    bars = await service.get_bars(
-        Market.SH,
-        "600519",
-        "1d",
-        "5d",
-        "qfq",
-        datetime(2026, 8, 4, 15, 10, tzinfo=TZ),
-    )
+    bars = (
+        await service.refresh_bars(
+            Market.SH,
+            "600519",
+            "1d",
+            "5d",
+            "qfq",
+            datetime(2026, 8, 4, 15, 10, tzinfo=TZ),
+        )
+    ).bars
 
     assert bars[-1].is_complete is True
     assert bars[-1].quality_status is QualityStatus.PARTIAL
@@ -210,14 +225,16 @@ async def test_daily_query_marks_pre_close_today_as_incomplete(repository, fake_
     ]
     service = BarService(fake_source, repository, history_days=60)
 
-    bars = await service.get_bars(
-        Market.SH,
-        "600519",
-        "1d",
-        "5d",
-        "qfq",
-        datetime(2026, 8, 4, 14, 0, tzinfo=TZ),
-    )
+    bars = (
+        await service.refresh_bars(
+            Market.SH,
+            "600519",
+            "1d",
+            "5d",
+            "qfq",
+            datetime(2026, 8, 4, 14, 0, tzinfo=TZ),
+        )
+    ).bars
 
     assert bars[-1].is_complete is False
     assert bars[-1].quality_status is QualityStatus.PARTIAL
@@ -233,8 +250,8 @@ async def test_incomplete_daily_tail_is_refreshed_after_ttl(repository, fake_sou
     service = BarService(fake_source, repository, history_days=60, query_ttl_seconds=0)
     first_now = datetime(2026, 8, 4, 14, 0, tzinfo=TZ)
 
-    await service.get_bars(Market.SH, "600519", "1d", "5d", "qfq", first_now)
-    await service.get_bars(
+    await service.refresh_bars(Market.SH, "600519", "1d", "5d", "qfq", first_now)
+    await service.refresh_bars(
         Market.SH,
         "600519",
         "1d",
@@ -261,7 +278,7 @@ async def test_week_and_month_tail_refresh_only_uses_bounded_overlap(
     repository.upsert_bars([cached])
     service = BarService(fake_source, repository, history_days=60, query_ttl_seconds=0)
 
-    await service.get_bars(Market.SH, "600519", period, "60d", "qfq", now)
+    await service.refresh_bars(Market.SH, "600519", period, "60d", "qfq", now)
 
     request = fake_source.daily_requests[-1]
     assert request.start == cached.bar_time.date() - timedelta(days=overlap_days)
@@ -283,14 +300,18 @@ async def test_same_query_uses_one_shared_fetch(repository, fake_source, monkeyp
     monkeypatch.setattr(fake_source, "fetch_minute_bars", fetch)
     service = BarService(fake_source, repository, history_days=60)
     now = datetime(2026, 8, 4, 10, 31, tzinfo=TZ)
-    first = asyncio.create_task(service.get_bars(Market.SH, "600519", "1m", "today", "none", now))
+    first = asyncio.create_task(
+        service.request_refresh(Market.SH, "600519", "1m", "today", "none", now)
+    )
     await started.wait()
-    second = asyncio.create_task(service.get_bars(Market.SH, "600519", "1m", "today", "none", now))
-    await asyncio.sleep(0)
+    second = asyncio.create_task(
+        service.request_refresh(Market.SH, "600519", "1m", "today", "none", now)
+    )
 
     assert calls == 1
     release.set()
     await asyncio.gather(first, second)
+    await service.coordinator.join()
     assert service.inflight_count == 0
 
 
@@ -309,11 +330,11 @@ async def test_cancelling_one_waiter_does_not_cancel_shared_fetch(
     service = BarService(fake_source, repository, history_days=60)
     now = datetime(2026, 8, 4, 10, 31, tzinfo=TZ)
     cancelled = asyncio.create_task(
-        service.get_bars(Market.SH, "600519", "1m", "today", "none", now)
+        service.refresh_bars(Market.SH, "600519", "1m", "today", "none", now)
     )
     await started.wait()
     survivor = asyncio.create_task(
-        service.get_bars(Market.SH, "600519", "1m", "today", "none", now)
+        service.refresh_bars(Market.SH, "600519", "1m", "today", "none", now)
     )
 
     cancelled.cancel()
@@ -326,15 +347,21 @@ async def test_cancelling_one_waiter_does_not_cancel_shared_fetch(
 
 
 async def test_recent_query_result_uses_short_ttl(repository, fake_source):
-    service = BarService(fake_source, repository, history_days=60, query_ttl_seconds=5)
     now = datetime(2026, 8, 4, 10, 31, tzinfo=TZ)
+    service = BarService(
+        fake_source,
+        repository,
+        history_days=60,
+        query_ttl_seconds=5,
+        now_provider=lambda: now,
+    )
 
-    first = await service.get_bars(Market.SH, "600519", "1m", "today", "none", now)
-    second = await service.get_bars(
+    first = await service.refresh_bars(Market.SH, "600519", "1m", "today", "none", now)
+    second = await service.refresh_bars(
         Market.SH, "600519", "1m", "today", "none", now + timedelta(seconds=1)
     )
 
-    assert first == second
+    assert first.bars == second.bars
     assert len(fake_source.minute_requests) == 1
 
 
@@ -347,7 +374,7 @@ async def test_minute_query_fetches_with_one_bar_overlap(repository, fake_source
     repository.upsert_bars([cached])
     service = BarService(fake_source, repository, history_days=60)
 
-    await service.get_bars(
+    await service.refresh_bars(
         Market.SH,
         "600519",
         "1m",
@@ -504,7 +531,7 @@ async def test_service_close_cancels_shared_fetch_and_rejects_new_query(
     monkeypatch.setattr(fake_source, "fetch_minute_bars", fetch)
     service = BarService(fake_source, repository, history_days=60)
     query = asyncio.create_task(
-        service.get_bars(
+        service.refresh_bars(
             Market.SH,
             "600519",
             "1m",

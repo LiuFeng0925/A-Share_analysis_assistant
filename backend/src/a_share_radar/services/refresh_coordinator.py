@@ -1,0 +1,145 @@
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from a_share_radar.domain.cache_state import BarSeriesKey, RefreshPriority
+
+logger = logging.getLogger(__name__)
+RefreshOperation = Callable[[], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshKey:
+    kind: str
+    market: str
+    code: str
+    period: str
+    adjustment: str
+
+
+@dataclass(slots=True)
+class _PendingRefresh:
+    priority: RefreshPriority
+    generation: int
+    operation: RefreshOperation
+    started: bool = False
+
+
+class RefreshCoordinator:
+    def __init__(self, worker_count: int) -> None:
+        if worker_count < 1:
+            raise ValueError("刷新协程数量必须大于零")
+        self.worker_count = worker_count
+        self._queue: asyncio.PriorityQueue[tuple[int, int, int, RefreshKey]] = (
+            asyncio.PriorityQueue()
+        )
+        self._pending: dict[RefreshKey, _PendingRefresh] = {}
+        self._workers: list[asyncio.Task[None]] = []
+        self._sequence = 0
+        self._started = False
+        self._closed = False
+
+    async def start(self) -> None:
+        if self._closed:
+            raise RuntimeError("刷新协调器已关闭")
+        if self._started:
+            return
+        self._started = True
+        self._workers = [
+            asyncio.create_task(self._worker(), name=f"bar-refresh-{index}")
+            for index in range(self.worker_count)
+        ]
+
+    async def submit(
+        self,
+        key: RefreshKey,
+        priority: RefreshPriority,
+        operation: RefreshOperation,
+    ) -> bool:
+        if self._closed:
+            raise RuntimeError("刷新协调器已关闭")
+        if not self._started:
+            raise RuntimeError("刷新协调器尚未启动")
+        pending = self._pending.get(key)
+        if pending is not None:
+            if not pending.started and priority < pending.priority:
+                pending.priority = priority
+                pending.generation += 1
+                pending.operation = operation
+                self._enqueue(key, pending)
+            return False
+        pending = _PendingRefresh(priority, 0, operation)
+        self._pending[key] = pending
+        self._enqueue(key, pending)
+        return True
+
+    def _enqueue(self, key: RefreshKey, pending: _PendingRefresh) -> None:
+        self._sequence += 1
+        self._queue.put_nowait((int(pending.priority), self._sequence, pending.generation, key))
+
+    async def join(self) -> None:
+        await self._queue.join()
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if not self._started:
+            return
+        await self._queue.join()
+        for worker in self._workers:
+            worker.cancel()
+        await asyncio.gather(*self._workers, return_exceptions=True)
+        self._workers.clear()
+
+    async def _worker(self) -> None:
+        while True:
+            _, _, generation, key = await self._queue.get()
+            try:
+                pending = self._pending.get(key)
+                if pending is None or generation != pending.generation:
+                    continue
+                if self._closed and not pending.started:
+                    self._pending.pop(key, None)
+                    continue
+                pending.started = True
+                try:
+                    await pending.operation()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("后台刷新任务失败：%s", key)
+                finally:
+                    if self._pending.get(key) is pending:
+                        self._pending.pop(key, None)
+            finally:
+                self._queue.task_done()
+
+
+class ActiveSeriesRegistry:
+    def __init__(self) -> None:
+        self._last_seen: dict[BarSeriesKey, datetime] = {}
+
+    def touch(self, key: BarSeriesKey, at: datetime) -> None:
+        self._last_seen[key] = at
+
+    def list_active(
+        self,
+        at: datetime,
+        ttl: timedelta = timedelta(minutes=5),
+    ) -> tuple[BarSeriesKey, ...]:
+        cutoff = at - ttl
+        active = [key for key, last_seen in self._last_seen.items() if last_seen >= cutoff]
+        return tuple(
+            sorted(
+                active,
+                key=lambda key: (
+                    key.market.value,
+                    key.code,
+                    key.period,
+                    key.adjustment,
+                ),
+            )
+        )

@@ -212,7 +212,7 @@ async def test_unknown_stock_is_404_and_has_zero_side_effects(
     assert upstream_calls == 0
 
     with pytest.raises(LookupError, match="未找到该股票"):
-        await service.get_bars(
+        await service.read_cached_bars(
             Market.SH,
             "999999",
             "1m",
