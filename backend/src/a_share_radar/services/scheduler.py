@@ -173,7 +173,7 @@ def create_scheduler(
     if daily_history_callback is not None:
         scheduler.add_job(
             daily_history_managed,
-            CronTrigger(hour=15, minute=20, day_of_week="mon-fri", timezone=SHANGHAI),
+            CronTrigger(minute="*/5", timezone=SHANGHAI),
             max_instances=1,
             coalesce=True,
         )

@@ -14,7 +14,10 @@ from a_share_radar.config import Settings
 from a_share_radar.domain.cache_state import BarSeriesKey, RefreshPriority
 from a_share_radar.domain.models import Bar, Market, QualityStatus, Stock
 from a_share_radar.services.market_clock import MarketClock
-from a_share_radar.services.refresh_coordinator import ActiveSeriesRegistry
+from a_share_radar.services.refresh_coordinator import (
+    ActiveSeriesRegistry,
+    RefreshCoordinator,
+)
 from a_share_radar.services.scheduler import create_scheduler
 from a_share_radar.services.snapshot_collector import SnapshotCollector, SnapshotValidationError
 
@@ -271,6 +274,58 @@ async def test_scheduler_only_submits_market_snapshot_to_coordinator():
     await operation()
 
     assert collector.calls == 1
+
+
+async def test_closed_history_repeats_without_overlap_and_stops_when_open():
+    clock = RecordingClock(False)
+    collector = RecordingCollector()
+    coordinator = RefreshCoordinator(worker_count=1)
+    await coordinator.start()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+    active = 0
+    maximum_active = 0
+
+    async def history_batch():
+        nonlocal calls, active, maximum_active
+        calls += 1
+        active += 1
+        maximum_active = max(maximum_active, active)
+        started.set()
+        await release.wait()
+        active -= 1
+
+    scheduler = create_scheduler(
+        clock,
+        collector,
+        _do_nothing,
+        daily_history_callback=history_batch,
+        coordinator=coordinator,
+    )
+    job = next(
+        item
+        for item in scheduler.get_jobs()
+        if item.func.__name__ == "daily_history_managed"
+    )
+
+    await job.func()
+    await started.wait()
+    await job.func()
+    assert calls == 1
+    assert maximum_active == 1
+
+    release.set()
+    await coordinator.join()
+    await job.func()
+    await coordinator.join()
+    assert calls == 2
+
+    clock.open = True
+    await job.func()
+    await coordinator.join()
+    assert calls == 2
+    await coordinator.close()
 
 
 class RecordingClock:

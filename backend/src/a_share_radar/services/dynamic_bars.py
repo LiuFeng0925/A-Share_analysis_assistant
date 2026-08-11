@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from math import isfinite
 from zoneinfo import ZoneInfo
 
 from a_share_radar.domain.models import Bar, QualityStatus, QuoteSnapshot
@@ -72,10 +73,9 @@ def merge_snapshot_bar(
             volume = _current_cumulative(quote.volume, previous.volume)
             amount = _current_cumulative(quote.amount, previous.amount)
         return DynamicBarUpdate(
-            bar=_make_bar(
+            bar=_make_daily_bar(
                 previous if same_bucket else None,
                 quote,
-                period=period,
                 adjustment=adjustment,
                 bar_time=bar_time,
                 volume=volume,
@@ -225,6 +225,71 @@ def _make_bar(
         acquired_at=_as_shanghai(quote.captured_at),
         quality_status=QualityStatus.PARTIAL,
     )
+
+
+def _make_daily_bar(
+    previous: Bar | None,
+    quote: QuoteSnapshot,
+    *,
+    adjustment: str,
+    bar_time: datetime,
+    volume: float,
+    amount: float,
+) -> Bar:
+    close_price = float(quote.latest_price)
+    if previous is None:
+        open_price = _valid_price(quote.open_price) or close_price
+        high_price = max(
+            open_price,
+            close_price,
+            _valid_price(quote.high_price) or close_price,
+        )
+        low_price = min(
+            open_price,
+            close_price,
+            _valid_price(quote.low_price) or close_price,
+        )
+    else:
+        open_price = previous.open_price
+        high_price = max(
+            previous.high_price,
+            open_price,
+            close_price,
+            _valid_price(quote.high_price) or close_price,
+        )
+        low_price = min(
+            previous.low_price,
+            open_price,
+            close_price,
+            _valid_price(quote.low_price) or close_price,
+        )
+
+    return Bar(
+        code=quote.code,
+        market=quote.market,
+        period="1d",
+        adjustment=adjustment,
+        bar_time=bar_time,
+        open_price=open_price,
+        high_price=high_price,
+        low_price=low_price,
+        close_price=close_price,
+        volume=int(volume),
+        amount=float(amount),
+        source=quote.source,
+        is_complete=False,
+        acquired_at=_as_shanghai(quote.captured_at),
+        quality_status=QualityStatus.PARTIAL,
+    )
+
+
+def _valid_price(value: float | None) -> float | None:
+    if value is None:
+        return None
+    price = float(value)
+    if not isfinite(price) or price <= 0:
+        return None
+    return price
 
 
 def _nonnegative(value: float | None) -> float:

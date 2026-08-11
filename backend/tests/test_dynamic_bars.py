@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -187,6 +188,88 @@ def test_new_trading_day_creates_new_daily_bar(quote_factory):
     assert result.bar.bar_time == datetime(2026, 8, 12, 15, 0, tzinfo=TZ)
     assert result.bar.open_price == result.bar.close_price == 52.0
     assert result.bar.volume == 100
+
+
+def test_daily_bar_uses_snapshot_ohlc_on_first_and_later_updates(quote_factory):
+    first_quote = replace(
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 10, 0, tzinfo=TZ),
+            latest_price=11.0,
+            volume=100,
+            amount=1_100.0,
+        ),
+        open_price=10.0,
+        high_price=12.0,
+        low_price=9.0,
+    )
+
+    first = merge_snapshot_bar(
+        None,
+        first_quote,
+        period="1d",
+        adjustment="qfq",
+        baseline=None,
+    )
+
+    assert first is not None
+    assert (
+        first.bar.open_price,
+        first.bar.high_price,
+        first.bar.low_price,
+        first.bar.close_price,
+    ) == (10.0, 12.0, 9.0, 11.0)
+
+    later = merge_snapshot_bar(
+        first.bar,
+        replace(
+            first_quote,
+            captured_at=datetime(2026, 8, 11, 14, 0, tzinfo=TZ),
+            latest_price=11.5,
+            high_price=13.0,
+            low_price=8.5,
+            volume=150,
+            amount=1_700.0,
+        ),
+        period="1d",
+        adjustment="qfq",
+        baseline=first.baseline,
+    )
+
+    assert later is not None
+    assert (
+        later.bar.open_price,
+        later.bar.high_price,
+        later.bar.low_price,
+        later.bar.close_price,
+    ) == (10.0, 13.0, 8.5, 11.5)
+
+
+def test_daily_bar_falls_back_safely_when_snapshot_ohlc_is_missing(quote_factory):
+    quote = replace(
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 10, 0, tzinfo=TZ),
+            latest_price=11.0,
+        ),
+        open_price=None,
+        high_price=None,
+        low_price=None,
+    )
+
+    result = merge_snapshot_bar(
+        None,
+        quote,
+        period="1d",
+        adjustment="qfq",
+        baseline=None,
+    )
+
+    assert result is not None
+    assert (
+        result.bar.open_price,
+        result.bar.high_price,
+        result.bar.low_price,
+        result.bar.close_price,
+    ) == (11.0, 11.0, 11.0, 11.0)
 
 
 def test_cumulative_regression_keeps_previous_values_partial(quote_factory):

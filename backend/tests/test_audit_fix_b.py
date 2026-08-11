@@ -480,8 +480,7 @@ async def test_scheduler_runs_daily_history_after_close():
     await job.func()
 
     assert calls == 1
-    assert "hour='15'" in str(job.trigger)
-    assert "minute='20'" in str(job.trigger)
+    assert "minute='*/5'" in str(job.trigger)
 
 
 async def test_lifespan_starts_history_after_refreshing_trading_calendar(
