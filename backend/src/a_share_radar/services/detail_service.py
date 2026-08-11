@@ -142,6 +142,19 @@ class DetailService:
         if stock is None:
             raise DetailStockNotFoundError("未找到该股票")
 
+        if (
+            bundle is not None
+            and bundle.state.source_bar_version > cached.state.bar_version
+        ):
+            cached = await self.bar_service.read_cached_bars(
+                market,
+                code,
+                period,
+                range_name,
+                adjustment,
+                now,
+            )
+
         if intent == "active":
             self.active_series.touch(key, now)
         indicator_status = self._indicator_status(bundle, cached.state)
@@ -394,7 +407,7 @@ class DetailService:
     ) -> RefreshStatus:
         if state is None:
             return RefreshStatus.PREPARING
-        if state.source_bar_version < bar_state.bar_version:
+        if state.source_bar_version != bar_state.bar_version:
             return RefreshStatus.REFRESHING
         return state.refresh_status
 

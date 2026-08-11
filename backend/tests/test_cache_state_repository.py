@@ -119,6 +119,69 @@ def test_bar_changes_only_returns_rows_updated_after_requested_version(
     assert changes == [changed]
 
 
+def test_bar_series_snapshot_never_mixes_old_bars_with_new_version(
+    repository, fake_source, monkeypatch
+):
+    old_bar = fake_source.bar_rows[0]
+    key = BarSeriesKey(old_bar.market, old_bar.code, old_bar.period, old_bar.adjustment)
+    old_state = repository.commit_bars(key, [old_bar], refreshed_at=old_bar.acquired_at)
+    new_bar = replace(
+        old_bar,
+        close_price=old_bar.close_price + 1,
+        acquired_at=old_bar.acquired_at + timedelta(minutes=1),
+    )
+    state_read_started = threading.Event()
+    release_state_read = threading.Event()
+    commit_started = threading.Event()
+    commit_completed = threading.Event()
+    snapshot_thread_id: list[int] = []
+    snapshot_result = []
+    original_load_state = repository._load_bar_series_state
+
+    def blocking_load_state(connection, request_key):
+        if snapshot_thread_id and threading.get_ident() == snapshot_thread_id[0]:
+            state_read_started.set()
+            assert release_state_read.wait(timeout=5)
+        return original_load_state(connection, request_key)
+
+    def read_snapshot():
+        snapshot_thread_id.append(threading.get_ident())
+        snapshot_result.append(
+            repository.get_bar_series_snapshot(
+                key,
+                old_bar.bar_time - timedelta(minutes=1),
+                old_bar.bar_time + timedelta(minutes=1),
+            )
+        )
+
+    def commit_new_bar():
+        commit_started.set()
+        repository.commit_bars(
+            key,
+            [new_bar],
+            refreshed_at=new_bar.acquired_at,
+        )
+        commit_completed.set()
+
+    monkeypatch.setattr(repository, "_load_bar_series_state", blocking_load_state)
+    snapshot_thread = threading.Thread(target=read_snapshot)
+    snapshot_thread.start()
+    assert state_read_started.wait(timeout=5)
+    commit_thread = threading.Thread(target=commit_new_bar)
+    commit_thread.start()
+    assert commit_started.wait(timeout=5)
+    assert not commit_completed.wait(timeout=0.1)
+    release_state_read.set()
+    snapshot_thread.join(timeout=5)
+    commit_thread.join(timeout=5)
+
+    assert not snapshot_thread.is_alive()
+    assert not commit_thread.is_alive()
+    assert snapshot_result[0].bars == (old_bar,)
+    assert snapshot_result[0].state == old_state
+    assert repository.get_bar_series_state(key).bar_version == 2
+
+
 def test_legacy_upsert_bars_keeps_series_version_and_changes_in_sync(
     repository, fake_source
 ):

@@ -74,6 +74,33 @@ async def test_cached_read_returns_immediately_without_calling_source(repository
     assert fake_source.minute_requests == []
 
 
+async def test_cached_read_uses_one_atomic_repository_snapshot(
+    repository, fake_source, monkeypatch
+):
+    cached_bar = fake_source.bar_rows[0]
+    key = BarSeriesKey(Market.SH, "600519", "1m", "none")
+    repository.commit_bars(key, [cached_bar], refreshed_at=cached_bar.acquired_at)
+    service = BarService(fake_source, repository, history_days=60)
+
+    def fail_split_read(*args, **kwargs):
+        raise AssertionError("缓存读取不能分别读取 K 线与版本状态")
+
+    monkeypatch.setattr(repository, "get_bars", fail_split_read)
+    monkeypatch.setattr(repository, "get_bar_series_state", fail_split_read)
+
+    result = await service.read_cached_bars(
+        Market.SH,
+        "600519",
+        "1m",
+        "today",
+        "none",
+        datetime(2026, 8, 4, 10, 31, tzinfo=TZ),
+    )
+
+    assert result.bars == (cached_bar,)
+    assert result.state.bar_version == 1
+
+
 async def test_empty_cached_read_returns_preparing_without_calling_source(repository, fake_source):
     coordinator = RefreshCoordinator(worker_count=1)
     await coordinator.start()
@@ -1029,14 +1056,14 @@ async def test_cancellation_does_not_cancel_shared_repository_thread(
 ):
     read_started = Event()
     release_read = Event()
-    original_get_bars = repository.get_bars
+    original_get_snapshot = repository.get_bar_series_snapshot
 
-    def blocking_get_bars(*args, **kwargs):
+    def blocking_get_snapshot(*args, **kwargs):
         read_started.set()
         release_read.wait()
-        return original_get_bars(*args, **kwargs)
+        return original_get_snapshot(*args, **kwargs)
 
-    monkeypatch.setattr(repository, "get_bars", blocking_get_bars)
+    monkeypatch.setattr(repository, "get_bar_series_snapshot", blocking_get_snapshot)
     service = BarService(fake_source, repository, history_days=60)
     task = asyncio.create_task(
         service.read_cached_bars(

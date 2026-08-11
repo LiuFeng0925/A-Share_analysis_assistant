@@ -232,17 +232,14 @@ class BarService:
     ) -> CachedBarSeries:
         await self._validate_query(market, code, period, range_name, adjustment, now)
         start, end = self._range(now, range_name)
-        bars = await _run_repository_call(
-            self.repository.get_bars,
-            market,
-            code,
-            period,
+        key = BarSeriesKey(market, code, period, adjustment)
+        snapshot = await _run_repository_call(
+            self.repository.get_bar_series_snapshot,
+            key,
             start,
             self._storage_end(period, end),
-            adjustment,
         )
-        key = BarSeriesKey(market, code, period, adjustment)
-        state = await _run_repository_call(self.repository.get_bar_series_state, key)
+        state = snapshot.state
         if state is None:
             state = BarSeriesState(
                 key=key,
@@ -254,7 +251,7 @@ class BarService:
                 refresh_status=RefreshStatus.PREPARING,
                 last_error=None,
             )
-        return CachedBarSeries(tuple(bars), state, cache_hit=bool(bars))
+        return CachedBarSeries(snapshot.bars, state, cache_hit=bool(snapshot.bars))
 
     async def refresh_bars(
         self,

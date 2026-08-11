@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
@@ -101,6 +101,7 @@ class _SharedBundleRefresh:
     market_open: bool | None
     priority: RefreshPriority
     completed: asyncio.Event
+    operation: Callable[[], Awaitable[None]] | None = None
     result: IndicatorBundle | None = None
     error: BaseException | None = None
 
@@ -192,7 +193,14 @@ class IndicatorService:
                 shared.now = now
                 shared.target_version = source_bar_version
                 shared.market_open = market_open
+            previous_priority = shared.priority
             shared.priority = min(shared.priority, priority)
+            if shared.priority < previous_priority and shared.operation is not None:
+                await self.coordinator.submit(
+                    self._refresh_key(key),
+                    shared.priority,
+                    shared.operation,
+                )
             return False, shared
 
         try:
@@ -224,13 +232,7 @@ class IndicatorService:
             shared.completed.set()
             raise
 
-        refresh_key = RefreshKey(
-            "indicators",
-            key.market.value,
-            key.code,
-            key.period,
-            key.adjustment,
-        )
+        refresh_key = self._refresh_key(key)
 
         async def operation() -> None:
             target_version = source_bar_version
@@ -266,6 +268,7 @@ class IndicatorService:
                     self._bundle_refreshes.pop(key, None)
                 shared.completed.set()
 
+        shared.operation = operation
         try:
             submitted = await self.coordinator.submit(
                 refresh_key,
@@ -281,6 +284,16 @@ class IndicatorService:
             shared.completed.set()
             raise
         return submitted, shared
+
+    @staticmethod
+    def _refresh_key(key: BarSeriesKey) -> RefreshKey:
+        return RefreshKey(
+            "indicators",
+            key.market.value,
+            key.code,
+            key.period,
+            key.adjustment,
+        )
 
     @staticmethod
     async def _wait_for_bundle_refresh(shared: _SharedBundleRefresh) -> None:

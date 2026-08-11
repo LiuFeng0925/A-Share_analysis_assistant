@@ -173,6 +173,12 @@ class BarIngestionAudit:
     status: str
 
 
+@dataclass(frozen=True, slots=True)
+class BarSeriesSnapshot:
+    bars: tuple[Bar, ...]
+    state: BarSeriesState | None
+
+
 class StaleBarVersionError(RuntimeError):
     def __init__(self, expected_version: int, current_version: int | None) -> None:
         self.expected_version = expected_version
@@ -895,6 +901,39 @@ class MarketRepository:
     def get_bar_series_state(self, key: BarSeriesKey) -> BarSeriesState | None:
         with self.database.lock:
             return self._load_bar_series_state(self.database.connection, key)
+
+    def get_bar_series_snapshot(
+        self,
+        key: BarSeriesKey,
+        start: datetime,
+        end: datetime,
+    ) -> BarSeriesSnapshot:
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                rows = connection.execute(
+                    """
+                    SELECT code, market, period, adjustment, CAST(bar_time AS VARCHAR),
+                           open_price, high_price, low_price, close_price,
+                           volume, amount, source, is_complete,
+                           CAST(acquired_at AS VARCHAR), quality_status
+                    FROM bar_hot
+                    WHERE market = ? AND code = ? AND period = ?
+                      AND adjustment = ? AND bar_time BETWEEN ? AND ?
+                    ORDER BY bar_time ASC
+                    """,
+                    (*self._key_values(key), start, end),
+                ).fetchall()
+                state = self._load_bar_series_state(connection, key)
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return BarSeriesSnapshot(
+            tuple(self._bar_from_row(row) for row in rows),
+            state,
+        )
 
     def mark_bar_refreshing(self, key: BarSeriesKey, at: datetime) -> BarSeriesState:
         del at

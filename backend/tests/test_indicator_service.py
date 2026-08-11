@@ -13,7 +13,7 @@ from a_share_radar.services.indicator_service import (
     MACD_DIVERGENCE_ALGORITHM_VERSION,
     IndicatorService,
 )
-from a_share_radar.services.refresh_coordinator import RefreshCoordinator
+from a_share_radar.services.refresh_coordinator import RefreshCoordinator, RefreshKey
 from a_share_radar.storage.repository import BarIngestionAudit
 
 TZ = ZoneInfo("Asia/Shanghai")
@@ -207,6 +207,60 @@ async def test_same_bar_version_submits_one_indicator_bundle_task(
         release.set()
         await coordinator.join()
         await coordinator.close()
+
+
+async def test_queued_prefetch_bundle_is_promoted_for_active_detail_without_duplicate_compute(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 10, 0, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    key = BarSeriesKey(stock.market, stock.code, "30m", "qfq")
+    refresh_key = RefreshKey("indicators", "SH", "600519", "30m", "qfq")
+    blocker_key = RefreshKey("blocker", "SH", "000001", "30m", "qfq")
+    coordinator = RefreshCoordinator(worker_count=1)
+    service = IndicatorService(repository, coordinator=coordinator)
+    blocker_started = asyncio.Event()
+    release_blocker = asyncio.Event()
+    calculations: list[int] = []
+
+    async def blocker():
+        blocker_started.set()
+        await release_blocker.wait()
+
+    async def refresh_once(*args, source_bar_version: int, **kwargs):
+        calculations.append(source_bar_version)
+
+    monkeypatch.setattr(service, "refresh_bundle", refresh_once, raising=False)
+    await coordinator.start()
+    await coordinator.submit(blocker_key, RefreshPriority.ACTIVE_DETAIL, blocker)
+    await blocker_started.wait()
+    try:
+        first = await service.request_bundle_refresh(
+            stock,
+            now,
+            key,
+            source_bar_version=7,
+            priority=RefreshPriority.DETAIL_PREFETCH,
+        )
+        assert first is True
+        assert coordinator._pending[refresh_key].priority is RefreshPriority.DETAIL_PREFETCH
+
+        second = await service.request_bundle_refresh(
+            stock,
+            now,
+            key,
+            source_bar_version=7,
+            priority=RefreshPriority.ACTIVE_DETAIL,
+        )
+
+        assert second is False
+        assert coordinator._pending[refresh_key].priority is RefreshPriority.ACTIVE_DETAIL
+    finally:
+        release_blocker.set()
+        await coordinator.join()
+        await coordinator.close()
+
+    assert calculations == [7]
 
 
 async def test_legacy_and_market_refreshes_wait_for_one_shared_bundle_task(

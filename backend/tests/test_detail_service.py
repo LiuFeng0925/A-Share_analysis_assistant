@@ -147,6 +147,8 @@ class FakeRepository:
 class FakeBarService:
     def __init__(self, cached: CachedBarSeries):
         self.cached = cached
+        self.next_cached: CachedBarSeries | None = None
+        self.read_calls = 0
         self.refresh_calls: list[tuple[RefreshPriority, str]] = []
 
     async def read_cached_bars(
@@ -160,6 +162,9 @@ class FakeBarService:
         )
         assert range_name == "60d"
         assert now == NOW
+        self.read_calls += 1
+        if self.next_cached is not None and self.read_calls > 1:
+            return self.next_cached
         return self.cached
 
     async def latest_ingestion(self, market, code, period, adjustment):
@@ -463,6 +468,40 @@ async def test_lagging_indicators_return_previous_bundle_as_refreshing():
     assert result.indicators is old_bundle
     assert result.status.indicators is RefreshStatus.REFRESHING
     assert indicators.refresh_calls == [(7, RefreshPriority.ACTIVE_DETAIL)]
+
+
+async def test_snapshot_rereads_atomic_bars_when_indicator_source_is_ahead():
+    ahead_bundle = indicator_bundle(source_bar_version=8)
+    service, _, bars, indicators, _ = make_service(bundle=ahead_bundle)
+    bars.next_cached = CachedBarSeries(
+        bars=(bar(0), bar(30, close_price=1501.0, is_complete=False)),
+        state=bar_state(8),
+        cache_hit=True,
+    )
+
+    result = await service.get_snapshot(
+        Market.SH, "600519", "30m", "60d", "qfq", NOW
+    )
+
+    assert bars.read_calls == 2
+    assert result.versions.bar == 8
+    assert result.versions.indicator_source_bar == 8
+    assert result.status.indicators is RefreshStatus.FRESH
+    assert indicators.refresh_calls == [(8, RefreshPriority.ACTIVE_DETAIL)]
+
+
+async def test_snapshot_never_marks_indicator_ahead_of_bars_as_fresh():
+    ahead_bundle = indicator_bundle(source_bar_version=8)
+    service, _, bars, _, _ = make_service(bundle=ahead_bundle)
+
+    result = await service.get_snapshot(
+        Market.SH, "600519", "30m", "60d", "qfq", NOW
+    )
+
+    assert bars.read_calls == 2
+    assert result.versions.bar == 7
+    assert result.versions.indicator_source_bar == 8
+    assert result.status.indicators is RefreshStatus.REFRESHING
 
 
 async def test_updates_return_changed_old_bundle_while_latest_version_is_calculating():
