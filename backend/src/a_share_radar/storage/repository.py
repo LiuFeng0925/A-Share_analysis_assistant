@@ -183,6 +183,17 @@ class StaleBarVersionError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class IndicatorBundleSnapshot:
+    macd: MacdCalculation | None
+    kdj: KdjCalculation | None
+    boll: BollCalculation | None
+    bbiboll: BbiBollCalculation | None
+    psy: PsyCalculation | None
+    dmi: DmiCalculation | None
+    state: IndicatorBundleState
+
+
+@dataclass(frozen=True, slots=True)
 class _PreparedBar:
     bar_time: datetime
     is_complete: bool
@@ -1079,6 +1090,32 @@ class MarketRepository:
     ) -> IndicatorBundleState | None:
         with self.database.lock:
             return self._load_indicator_bundle_state(self.database.connection, key)
+
+    def get_indicator_bundle_snapshot(
+        self, key: BarSeriesKey
+    ) -> IndicatorBundleSnapshot | None:
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                state = self._load_indicator_bundle_state(connection, key)
+                if state is None:
+                    snapshot = None
+                else:
+                    snapshot = IndicatorBundleSnapshot(
+                        macd=self.get_macd(key.market, key.code, key.period),
+                        kdj=self.get_kdj(key.market, key.code, key.period),
+                        boll=self.get_boll(key.market, key.code, key.period),
+                        bbiboll=self.get_bbiboll(key.market, key.code, key.period),
+                        psy=self.get_psy(key.market, key.code, key.period),
+                        dmi=self.get_dmi(key.market, key.code, key.period),
+                        state=state,
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return snapshot
 
     def mark_indicator_refreshing(
         self, key: BarSeriesKey, source_bar_version: int

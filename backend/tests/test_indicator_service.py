@@ -209,6 +209,84 @@ async def test_same_bar_version_submits_one_indicator_bundle_task(
         await coordinator.close()
 
 
+async def test_legacy_and_market_refreshes_wait_for_one_shared_bundle_task(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 14, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    coordinator = RefreshCoordinator(worker_count=2)
+    service = IndicatorService(repository, coordinator=coordinator)
+    original_get_bars = repository.get_bars
+    first_read_started = threading.Event()
+    release_read = threading.Event()
+    get_bars_calls = 0
+
+    def blocking_get_bars(*args, **kwargs):
+        nonlocal get_bars_calls
+        get_bars_calls += 1
+        first_read_started.set()
+        assert release_read.wait(timeout=5)
+        return original_get_bars(*args, **kwargs)
+
+    monkeypatch.setattr(repository, "get_bars", blocking_get_bars)
+    refreshes = [
+        service.refresh_stock_macd(stock, now, market_open=True),
+        service.refresh_stock_kdj(stock, now, market_open=True),
+        service.refresh_stock_boll(stock, now, market_open=True),
+        service.refresh_stock_bbiboll(stock, now, market_open=True),
+        service.refresh_stock_psy(stock, now, market_open=True),
+        service.refresh_stock_dmi(stock, now, market_open=True),
+        service.refresh_market_indicators(now, market_open=True),
+        service.request_bundle_refresh(stock, now, key, source_bar_version=1),
+    ]
+    task = asyncio.gather(*refreshes)
+    try:
+        assert await asyncio.to_thread(first_read_started.wait, 5)
+        await asyncio.sleep(0.05)
+        assert get_bars_calls == 1
+        release_read.set()
+        await task
+        assert get_bars_calls == 1
+    finally:
+        release_read.set()
+        if not task.done():
+            await task
+        await coordinator.close()
+
+
+async def test_get_cached_bundle_uses_one_repository_snapshot_call(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 15, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    service = IndicatorService(repository)
+    await service.refresh_bundle(stock, now, key, source_bar_version=1)
+
+    def fail_split_state_read(*args, **kwargs):
+        raise AssertionError("集合读取不应单独读状态")
+
+    monkeypatch.setattr(
+        repository,
+        "get_indicator_bundle_state",
+        fail_split_state_read,
+    )
+
+    bundle = await service.get_cached_bundle(key)
+
+    assert bundle is not None
+    assert bundle.state.source_bar_version == 1
+
+
 async def test_refresh_bundle_reads_bars_once_and_calculates_off_event_loop(
     repository, monkeypatch
 ):

@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from dataclasses import replace
 from datetime import timedelta
 
@@ -333,6 +335,86 @@ def test_partial_indicator_bundle_commit_keeps_failed_indicator_and_complete_sou
     assert recovered.indicator_version == 2
     assert recovered.source_bar_version == 2
     assert recovered.refresh_status is RefreshStatus.FRESH
+
+
+async def test_indicator_bundle_snapshot_blocks_commit_and_returns_one_version(
+    repository, fake_source, monkeypatch
+):
+    snapshot_reader = repository.get_indicator_bundle_snapshot
+    bars = [fake_source.bar_rows[0]]
+    now = bars[0].acquired_at
+    key = BarSeriesKey(bars[0].market, bars[0].code, bars[0].period, bars[0].adjustment)
+    calculations = _indicator_calculations(bars, now)
+    repository.commit_bars(key, bars, refreshed_at=now)
+    repository.commit_indicator_bundle(
+        key,
+        source_bar_version=1,
+        calculated_at=now,
+        **calculations,
+    )
+    repository.commit_bars(
+        key,
+        [replace(bars[0], close_price=bars[0].close_price + 1)],
+        refreshed_at=now + timedelta(minutes=1),
+    )
+    changed_calculations = {
+        name: replace(
+            calculation,
+            summary=replace(calculation.summary, status=f"版本 2 {name}"),
+        )
+        for name, calculation in calculations.items()
+    }
+    snapshot_started = threading.Event()
+    release_snapshot = threading.Event()
+    original_get_macd = repository.get_macd
+
+    def blocking_get_macd(*args, **kwargs):
+        snapshot_started.set()
+        assert release_snapshot.wait(timeout=5)
+        return original_get_macd(*args, **kwargs)
+
+    monkeypatch.setattr(repository, "get_macd", blocking_get_macd)
+    snapshot_task = asyncio.create_task(asyncio.to_thread(snapshot_reader, key))
+    assert await asyncio.to_thread(snapshot_started.wait, 5)
+    commit_task = asyncio.create_task(
+        asyncio.to_thread(
+            repository.commit_indicator_bundle,
+            key,
+            source_bar_version=2,
+            calculated_at=now + timedelta(minutes=1),
+            **changed_calculations,
+        )
+    )
+    try:
+        await asyncio.sleep(0.05)
+        assert not commit_task.done()
+        release_snapshot.set()
+        snapshot = await snapshot_task
+        await commit_task
+    finally:
+        release_snapshot.set()
+
+    assert snapshot is not None
+    assert snapshot.state.source_bar_version == 1
+    assert (
+        snapshot.macd,
+        snapshot.kdj,
+        snapshot.boll,
+        snapshot.bbiboll,
+        snapshot.psy,
+        snapshot.dmi,
+    ) == tuple(calculations.values())
+    latest = repository.get_indicator_bundle_snapshot(key)
+    assert latest is not None
+    assert latest.state.source_bar_version == 2
+    assert (
+        latest.macd,
+        latest.kdj,
+        latest.boll,
+        latest.bbiboll,
+        latest.psy,
+        latest.dmi,
+    ) == tuple(changed_calculations.values())
 
 
 def test_database_migration_versions_existing_bar_series_at_one(tmp_path, fake_source):
