@@ -104,6 +104,48 @@ async def test_collector_does_not_retry_storage_errors(monkeypatch, repository, 
     assert fake_source.snapshot_requests == 1
 
 
+async def test_collector_notifies_after_snapshot_commit(repository, fake_source):
+    repository.upsert_stocks(fake_source.stock_rows)
+    notifications: list[tuple[list, datetime]] = []
+
+    async def after_commit(quotes, market_time):
+        assert repository.snapshot_count() == len(quotes)
+        notifications.append((list(quotes), market_time))
+
+    collector = SnapshotCollector(
+        fake_source,
+        repository,
+        minimum_expected_count=2,
+        after_commit=after_commit,
+    )
+
+    await collector.collect_once(datetime(2026, 8, 4, 10, 31, tzinfo=TZ))
+
+    assert notifications == [(fake_source.snapshot_rows, fake_source.snapshot_rows[0].captured_at)]
+
+
+async def test_collector_keeps_committed_snapshot_when_notification_fails(
+    caplog, repository, fake_source
+):
+    repository.upsert_stocks(fake_source.stock_rows)
+
+    async def after_commit(quotes, market_time):
+        raise RuntimeError("模拟动态柱通知失败")
+
+    collector = SnapshotCollector(
+        fake_source,
+        repository,
+        minimum_expected_count=2,
+        after_commit=after_commit,
+    )
+
+    result = await collector.collect_once(datetime(2026, 8, 4, 10, 31, tzinfo=TZ))
+
+    assert result.row_count == 2
+    assert repository.snapshot_count() == 2
+    assert "行情提交后通知失败" in caplog.text
+
+
 class RecordingClock:
     def __init__(self, is_open: bool):
         self.open = is_open

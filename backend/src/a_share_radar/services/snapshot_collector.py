@@ -1,12 +1,18 @@
 import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 from typing import Any
 
 from a_share_radar.data_sources.protocol import MarketDataSource
-from a_share_radar.domain.models import Stock
+from a_share_radar.domain.models import QuoteSnapshot, Stock
 from a_share_radar.storage.repository import MarketRepository
+
+logger = logging.getLogger(__name__)
+
+AfterSnapshotCommit = Callable[[Sequence[QuoteSnapshot], datetime], Awaitable[None]]
 
 
 class SnapshotValidationError(RuntimeError):
@@ -33,6 +39,7 @@ class SnapshotCollector:
         retry_delays: tuple[float, ...] = (1.0, 2.0),
         maximum_market_time_skew: timedelta = timedelta(minutes=10),
         learn_unknown_stocks: bool = False,
+        after_commit: AfterSnapshotCommit | None = None,
     ):
         self.source = source
         self.repository = repository
@@ -41,6 +48,7 @@ class SnapshotCollector:
         self.retry_delays = retry_delays
         self.maximum_market_time_skew = maximum_market_time_skew
         self.learn_unknown_stocks = learn_unknown_stocks
+        self.after_commit = after_commit
 
     async def _fetch_quotes(self):
         for attempt in range(len(self.retry_delays) + 1):
@@ -103,6 +111,12 @@ class SnapshotCollector:
                 self._safe_error_message(stage, exc),
             )
             raise
+
+        if self.after_commit is not None:
+            try:
+                await self.after_commit(quotes, market_time)
+            except Exception:
+                logger.exception("行情提交后通知失败")
 
         return CollectionResult(
             market_time,
