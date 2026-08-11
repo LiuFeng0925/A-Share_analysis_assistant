@@ -424,7 +424,12 @@ class BarService:
     ) -> list[Bar]:
         fetch_start = start
         if cached:
-            if self._minute_cache_covers_closed_session(cached[-1], end):
+            trading_days = await _run_repository_call(
+                self.repository.list_trading_days
+            )
+            if self._minute_cache_covers_closed_session(
+                cached[-1], end, trading_days
+            ):
                 return []
             acquired_at = cached[-1].acquired_at or cached[-1].bar_time
             if acquired_at > end - timedelta(seconds=_DYNAMIC_BAR_TTL_SECONDS):
@@ -440,22 +445,18 @@ class BarService:
             adjustment,
         )
 
-    @staticmethod
-    def _minute_cache_covers_closed_session(tail: Bar, end: datetime) -> bool:
-        localized_end = end.astimezone(SHANGHAI)
-        session_end: time | None = None
-        if localized_end.time() >= time(15, 0):
-            session_end = time(15, 0)
-        elif time(11, 30) <= localized_end.time() < time(13, 0):
-            session_end = time(11, 30)
-        if session_end is None:
+    @classmethod
+    def _minute_cache_covers_closed_session(
+        cls, tail: Bar, end: datetime, trading_days: set[date]
+    ) -> bool:
+        required_session_end = cls._latest_closed_session_end(end, trading_days)
+        if required_session_end is None:
             return False
         localized_tail = tail.bar_time.astimezone(SHANGHAI)
         return (
             tail.is_complete
             and tail.quality_status is QualityStatus.OK
-            and localized_tail.date() == localized_end.date()
-            and localized_tail.time() >= session_end
+            and localized_tail >= required_session_end
         )
 
     async def _fetch_history_increment(
@@ -1027,7 +1028,7 @@ class BarService:
             if any(bar.quality_status is not QualityStatus.OK for bar in bars)
             else batch.quality_status
         )
-        await _run_repository_call(
+        state = await _run_repository_call(
             self.repository.commit_bars,
             BarSeriesKey(market, code, period, adjustment),
             bars,
@@ -1035,12 +1036,21 @@ class BarService:
         )
         market_time = max((bar.bar_time for bar in bars), default=None)
         range_start, range_end = self._storage_range(kind, start, end)
+        trading_days = await _run_repository_call(self.repository.list_trading_days)
+        has_authoritative_tail = (
+            state.current_bar_time is not None
+            and state.current_bar_time == state.last_completed_bar_time
+            and state.quality_status is QualityStatus.OK
+        )
         expires_at = self._range_expires_at(
             kind,
             period,
             end,
             batch.acquired_at,
             quality_status,
+            trading_days=trading_days,
+            has_authoritative_tail=has_authoritative_tail,
+            authoritative_tail_time=state.current_bar_time,
         )
         confirmed_ranges = None
         if kind == "history" and period in {"1d", "1w", "1mo"} and bars:
@@ -1109,16 +1119,126 @@ class BarService:
         end: RangeValue,
         acquired_at: datetime,
         quality_status: QualityStatus,
+        *,
+        trading_days: set[date] | None = None,
+        has_authoritative_tail: bool = False,
+        authoritative_tail_time: datetime | None = None,
     ) -> datetime:
         acquired_at = self._as_shanghai_time(acquired_at)
         if quality_status is not QualityStatus.OK:
             return acquired_at
+        if trading_days is not None and self._range_reaches_current_tail(
+            kind, end, acquired_at
+        ):
+            if has_authoritative_tail:
+                next_recheck = self._next_market_recheck(acquired_at, trading_days)
+                localized_acquired_at = self._as_shanghai_time(acquired_at)
+                if (
+                    kind == "history"
+                    and period == "1d"
+                    and localized_acquired_at.date() in trading_days
+                    and time(15, 0)
+                    <= localized_acquired_at.time()
+                    < DAILY_FINAL_TIME
+                ):
+                    next_recheck = datetime.combine(
+                        localized_acquired_at.date(),
+                        DAILY_FINAL_TIME,
+                        tzinfo=SHANGHAI,
+                    )
+                if next_recheck is not None:
+                    if kind == "minute" and not self._minute_tail_covers_closed_gap(
+                        authoritative_tail_time, acquired_at, trading_days
+                    ):
+                        return acquired_at + timedelta(
+                            seconds=_DYNAMIC_BAR_TTL_SECONDS
+                        )
+                    return next_recheck
+            return acquired_at + timedelta(seconds=_DYNAMIC_BAR_TTL_SECONDS)
         ttl_seconds = (
             self.range_recheck_seconds
             if self._is_range_tail_closed(kind, period, end, acquired_at)
             else _DYNAMIC_BAR_TTL_SECONDS
         )
         return acquired_at + timedelta(seconds=ttl_seconds)
+
+    @staticmethod
+    def _range_reaches_current_tail(
+        kind: str, end: RangeValue, acquired_at: datetime
+    ) -> bool:
+        if kind == "minute":
+            if not isinstance(end, datetime):
+                raise TypeError("分钟 K 线范围必须使用时间")
+            return end.astimezone(SHANGHAI).date() >= acquired_at.date()
+        if isinstance(end, datetime):
+            raise TypeError("历史 K 线范围必须使用日期")
+        return end >= acquired_at.date()
+
+    @classmethod
+    def _next_market_recheck(
+        cls, at: datetime, trading_days: set[date]
+    ) -> datetime | None:
+        if not trading_days:
+            return None
+        localized = cls._as_shanghai_time(at)
+        current_day = localized.date()
+        current_time = localized.time()
+        if current_day in trading_days:
+            if current_time < time(9, 30):
+                return datetime.combine(current_day, time(9, 30), tzinfo=SHANGHAI)
+            if time(9, 30) <= current_time < time(11, 30):
+                return None
+            if current_time < time(13, 0):
+                return datetime.combine(current_day, time(13, 0), tzinfo=SHANGHAI)
+            if current_time < time(15, 0):
+                return None
+        future_days = [day for day in trading_days if day > current_day]
+        if future_days:
+            next_day = min(future_days)
+        else:
+            next_day = current_day + timedelta(days=1)
+            while next_day.weekday() >= 5:
+                next_day += timedelta(days=1)
+        return datetime.combine(next_day, time(9, 30), tzinfo=SHANGHAI)
+
+    @classmethod
+    def _latest_closed_session_end(
+        cls, at: datetime, trading_days: set[date]
+    ) -> datetime | None:
+        if not trading_days:
+            return None
+        localized = cls._as_shanghai_time(at)
+        current_day = localized.date()
+        current_time = localized.time()
+        if current_day in trading_days:
+            if time(9, 30) <= current_time < time(11, 30):
+                return None
+            if time(11, 30) <= current_time < time(13, 0):
+                return datetime.combine(current_day, time(11, 30), tzinfo=SHANGHAI)
+            if time(13, 0) <= current_time < time(15, 0):
+                return None
+            if current_time >= time(15, 0):
+                return datetime.combine(current_day, time(15, 0), tzinfo=SHANGHAI)
+        elif not any(day > current_day for day in trading_days):
+            return None
+        previous_days = [day for day in trading_days if day < current_day]
+        if not previous_days:
+            return None
+        return datetime.combine(max(previous_days), time(15, 0), tzinfo=SHANGHAI)
+
+    @classmethod
+    def _minute_tail_covers_closed_gap(
+        cls,
+        tail_time: datetime | None,
+        at: datetime,
+        trading_days: set[date],
+    ) -> bool:
+        if tail_time is None:
+            return False
+        required_session_end = cls._latest_closed_session_end(at, trading_days)
+        return required_session_end is not None and cls._as_shanghai_time(
+            tail_time
+        ) >= required_session_end
 
     @staticmethod
     def _is_range_tail_closed(

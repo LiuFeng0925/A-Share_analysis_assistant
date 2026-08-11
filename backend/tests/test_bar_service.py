@@ -234,6 +234,7 @@ async def test_incomplete_daily_bar_is_fresh_for_sixty_seconds(repository, fake_
 async def test_completed_close_minute_bar_is_not_refetched_as_request_time_advances(
     repository, fake_source
 ):
+    repository.replace_trading_days({date(2026, 8, 4), date(2026, 8, 5)})
     clock = [datetime(2026, 8, 4, 15, 1, tzinfo=TZ)]
     close_bar = replace(
         fake_source.bar_rows[0],
@@ -444,6 +445,349 @@ async def test_partial_weekly_and_monthly_history_reuses_only_complete_ok_period
     ]
     assert audit is not None
     assert audit.quality_status == "partial"
+
+
+def _closed_session_authority(fake_source, period, bar_time, quality=QualityStatus.OK):
+    template = fake_source.bar_rows[0 if period.endswith("m") else 1]
+    return replace(
+        template,
+        period=period,
+        adjustment="none" if period.endswith("m") else "qfq",
+        bar_time=bar_time,
+        acquired_at=bar_time,
+        is_complete=True,
+        quality_status=quality,
+    )
+
+
+@pytest.mark.parametrize(
+    "period", ["1m", "5m", "15m", "30m", "60m", "1d", "1w", "1mo"]
+)
+async def test_weekend_empty_tail_stays_fresh_past_sixty_seconds(
+    repository, fake_source, monkeypatch, period
+):
+    friday = date(2026, 8, 7)
+    monday = date(2026, 8, 10)
+    repository.replace_trading_days({friday, monday})
+    authority = _closed_session_authority(
+        fake_source, period, datetime(2026, 8, 7, 15, 0, tzinfo=TZ)
+    )
+    repository.commit_bars(
+        BarSeriesKey(
+            authority.market, authority.code, authority.period, authority.adjustment
+        ),
+        [authority],
+        authority.acquired_at,
+    )
+    clock = [datetime(2026, 8, 8, 10, 0, tzinfo=TZ)]
+    calls = 0
+
+    async def empty_fetch(*args):
+        nonlocal calls
+        calls += 1
+        return BarFetchBatch((), clock[0], "fixture", QualityStatus.OK, 0, 0)
+
+    if period.endswith("m"):
+        is_minute = True
+        monkeypatch.setattr(fake_source, "fetch_minute_bars", empty_fetch)
+        request = (
+            Market.SH,
+            "600519",
+            datetime(2026, 8, 8, 9, 30, tzinfo=TZ),
+            datetime(2026, 8, 8, 10, 0, tzinfo=TZ),
+            period,
+            "none",
+        )
+    else:
+        is_minute = False
+        monkeypatch.setattr(fake_source, "fetch_daily_bars", empty_fetch)
+        request = (
+            Market.SH,
+            "600519",
+            date(2026, 8, 8),
+            date(2026, 8, 8),
+            period,
+            "qfq",
+        )
+    service = BarService(
+        fake_source, repository, history_days=60, now_provider=lambda: clock[0]
+    )
+
+    if is_minute:
+        await service._fetch_minute_provider(*request)
+    else:
+        await service._fetch_daily_provider(*request)
+    clock[0] += timedelta(seconds=61)
+    if is_minute:
+        await service._fetch_minute_provider(*request)
+    else:
+        await service._fetch_daily_provider(*request)
+
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    ("first_at", "second_at", "resume_at", "calendar", "tail_at"),
+    [
+        (
+            datetime(2026, 8, 4, 9, 0, tzinfo=TZ),
+            datetime(2026, 8, 4, 9, 29, tzinfo=TZ),
+            datetime(2026, 8, 4, 9, 30, 1, tzinfo=TZ),
+            {date(2026, 8, 3), date(2026, 8, 4)},
+            datetime(2026, 8, 3, 15, 0, tzinfo=TZ),
+        ),
+        (
+            datetime(2026, 8, 4, 11, 31, tzinfo=TZ),
+            datetime(2026, 8, 4, 12, 59, tzinfo=TZ),
+            datetime(2026, 8, 4, 13, 0, 1, tzinfo=TZ),
+            {date(2026, 8, 3), date(2026, 8, 4)},
+            datetime(2026, 8, 4, 11, 30, tzinfo=TZ),
+        ),
+        (
+            datetime(2026, 8, 5, 10, 0, tzinfo=TZ),
+            datetime(2026, 8, 5, 15, 0, tzinfo=TZ),
+            datetime(2026, 8, 6, 9, 30, 1, tzinfo=TZ),
+            {date(2026, 8, 4), date(2026, 8, 6)},
+            datetime(2026, 8, 4, 15, 0, tzinfo=TZ),
+        ),
+    ],
+)
+async def test_closed_session_empty_tail_rechecks_at_next_market_transition(
+    repository,
+    fake_source,
+    monkeypatch,
+    first_at,
+    second_at,
+    resume_at,
+    calendar,
+    tail_at,
+):
+    repository.replace_trading_days(calendar)
+    authority = _closed_session_authority(fake_source, "1m", tail_at)
+    repository.commit_bars(
+        BarSeriesKey(Market.SH, "600519", "1m", "none"),
+        [authority],
+        authority.acquired_at,
+    )
+    clock = [first_at]
+    calls = 0
+
+    async def empty_fetch(*args):
+        nonlocal calls
+        calls += 1
+        return BarFetchBatch((), clock[0], "fixture", QualityStatus.OK, 0, 0)
+
+    monkeypatch.setattr(fake_source, "fetch_minute_bars", empty_fetch)
+    service = BarService(
+        fake_source, repository, history_days=60, now_provider=lambda: clock[0]
+    )
+    request = (
+        Market.SH,
+        "600519",
+        first_at.replace(hour=9, minute=0, second=0),
+        resume_at,
+        "1m",
+        "none",
+    )
+
+    await service._fetch_minute_provider(*request)
+    clock[0] = second_at
+    await service._fetch_minute_provider(*request)
+    clock[0] = resume_at
+    await service._fetch_minute_provider(*request)
+
+    assert calls == 2
+
+
+@pytest.mark.parametrize(
+    ("at", "expected"),
+    [
+        (
+            datetime(2026, 8, 4, 9, 30, tzinfo=TZ),
+            None,
+        ),
+        (
+            datetime(2026, 8, 4, 11, 30, tzinfo=TZ),
+            datetime(2026, 8, 4, 13, 0, tzinfo=TZ),
+        ),
+        (
+            datetime(2026, 8, 4, 13, 0, tzinfo=TZ),
+            None,
+        ),
+        (
+            datetime(2026, 8, 4, 15, 0, tzinfo=TZ),
+            datetime(2026, 8, 5, 9, 30, tzinfo=TZ),
+        ),
+    ],
+)
+def test_market_transition_exact_boundaries(repository, fake_source, at, expected):
+    service = BarService(fake_source, repository, history_days=60)
+
+    assert service._next_market_recheck(
+        at, {date(2026, 8, 4), date(2026, 8, 5)}
+    ) == expected
+
+
+async def test_daily_empty_tail_rechecks_at_daily_final_time(
+    repository, fake_source, monkeypatch
+):
+    repository.replace_trading_days(
+        {date(2026, 8, 6), date(2026, 8, 7), date(2026, 8, 10)}
+    )
+    authority = _closed_session_authority(
+        fake_source, "1d", datetime(2026, 8, 6, 15, 0, tzinfo=TZ)
+    )
+    repository.commit_bars(
+        BarSeriesKey(Market.SH, "600519", "1d", "qfq"),
+        [authority],
+        authority.acquired_at,
+    )
+    clock = [datetime(2026, 8, 7, 15, 1, tzinfo=TZ)]
+    calls = 0
+
+    async def empty_fetch(*args):
+        nonlocal calls
+        calls += 1
+        return BarFetchBatch((), clock[0], "fixture", QualityStatus.OK, 0, 0)
+
+    monkeypatch.setattr(fake_source, "fetch_daily_bars", empty_fetch)
+    service = BarService(
+        fake_source, repository, history_days=60, now_provider=lambda: clock[0]
+    )
+    request = (
+        Market.SH,
+        "600519",
+        date(2026, 8, 7),
+        date(2026, 8, 7),
+        "1d",
+        "qfq",
+    )
+
+    await service._fetch_daily_provider(*request)
+    clock[0] = datetime(2026, 8, 7, 15, 19, 59, tzinfo=TZ)
+    await service._fetch_daily_provider(*request)
+    clock[0] = datetime(2026, 8, 7, 15, 20, 1, tzinfo=TZ)
+    await service._fetch_daily_provider(*request)
+
+    assert calls == 2
+
+
+async def test_incomplete_calendar_does_not_freeze_weekend_minute_tail(
+    repository, fake_source, monkeypatch
+):
+    repository.replace_trading_days({date(2026, 8, 6)})
+    authority = _closed_session_authority(
+        fake_source, "1m", datetime(2026, 8, 6, 15, 0, tzinfo=TZ)
+    )
+    repository.commit_bars(
+        BarSeriesKey(Market.SH, "600519", "1m", "none"),
+        [authority],
+        authority.acquired_at,
+    )
+    clock = [datetime(2026, 8, 8, 10, 0, tzinfo=TZ)]
+    calls = 0
+
+    async def empty_fetch(*args):
+        nonlocal calls
+        calls += 1
+        return BarFetchBatch((), clock[0], "fixture", QualityStatus.OK, 0, 0)
+
+    monkeypatch.setattr(fake_source, "fetch_minute_bars", empty_fetch)
+    service = BarService(
+        fake_source, repository, history_days=60, now_provider=lambda: clock[0]
+    )
+    request = (
+        Market.SH,
+        "600519",
+        datetime(2026, 8, 8, 9, 30, tzinfo=TZ),
+        datetime(2026, 8, 8, 10, 0, tzinfo=TZ),
+        "1m",
+        "none",
+    )
+
+    await service._fetch_minute_provider(*request)
+    clock[0] += timedelta(seconds=61)
+    await service._fetch_minute_provider(*request)
+
+    assert calls == 2
+
+
+async def test_previous_trading_day_tail_supports_weekend_minute_shortcut(
+    repository, fake_source
+):
+    repository.replace_trading_days({date(2026, 8, 7), date(2026, 8, 10)})
+    authority = _closed_session_authority(
+        fake_source, "5m", datetime(2026, 8, 7, 15, 0, tzinfo=TZ)
+    )
+    repository.commit_bars(
+        BarSeriesKey(Market.SH, "600519", "5m", "none"),
+        [authority],
+        authority.acquired_at,
+    )
+    service = BarService(fake_source, repository, history_days=60)
+
+    await service.refresh_bars(
+        Market.SH,
+        "600519",
+        "5m",
+        "5d",
+        "none",
+        datetime(2026, 8, 8, 10, 0, tzinfo=TZ),
+    )
+
+    assert fake_source.minute_requests == []
+
+
+@pytest.mark.parametrize(
+    ("tail_at", "quality"),
+    [
+        (datetime(2026, 8, 7, 15, 0, tzinfo=TZ), QualityStatus.PARTIAL),
+        (datetime(2026, 8, 6, 15, 0, tzinfo=TZ), QualityStatus.OK),
+    ],
+)
+async def test_non_authoritative_tail_does_not_gain_weekend_freshness(
+    repository, fake_source, monkeypatch, tail_at, quality
+):
+    repository.replace_trading_days(
+        {date(2026, 8, 6), date(2026, 8, 7), date(2026, 8, 10)}
+    )
+    tail = _closed_session_authority(
+        fake_source,
+        "1m",
+        tail_at,
+        quality,
+    )
+    repository.commit_bars(
+        BarSeriesKey(Market.SH, "600519", "1m", "none"),
+        [tail],
+        tail.acquired_at,
+    )
+    clock = [datetime(2026, 8, 8, 10, 0, tzinfo=TZ)]
+    calls = 0
+
+    async def empty_fetch(*args):
+        nonlocal calls
+        calls += 1
+        return BarFetchBatch((), clock[0], "fixture", QualityStatus.OK, 0, 0)
+
+    monkeypatch.setattr(fake_source, "fetch_minute_bars", empty_fetch)
+    service = BarService(
+        fake_source, repository, history_days=60, now_provider=lambda: clock[0]
+    )
+    request = (
+        Market.SH,
+        "600519",
+        datetime(2026, 8, 8, 9, 30, tzinfo=TZ),
+        datetime(2026, 8, 8, 10, 0, tzinfo=TZ),
+        "1m",
+        "none",
+    )
+
+    await service._fetch_minute_provider(*request)
+    clock[0] += timedelta(seconds=61)
+    await service._fetch_minute_provider(*request)
+
+    assert calls == 2
 
 
 async def test_daily_history_delegates_to_refresh_path_and_coalesces_same_key(
