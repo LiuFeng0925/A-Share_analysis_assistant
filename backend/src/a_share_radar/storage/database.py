@@ -56,7 +56,36 @@ CREATE TABLE IF NOT EXISTS bar_hot (
   is_complete BOOLEAN NOT NULL,
   acquired_at TIMESTAMPTZ NOT NULL,
   quality_status VARCHAR NOT NULL,
+  updated_version BIGINT NOT NULL DEFAULT 1,
   PRIMARY KEY (market, code, period, adjustment, bar_time)
+);
+
+CREATE TABLE IF NOT EXISTS bar_series_state (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
+  bar_version BIGINT NOT NULL DEFAULT 0,
+  last_completed_bar_time TIMESTAMPTZ,
+  current_bar_time TIMESTAMPTZ,
+  last_success_at TIMESTAMPTZ,
+  quality_status VARCHAR NOT NULL DEFAULT 'partial',
+  refresh_status VARCHAR NOT NULL DEFAULT 'preparing',
+  last_error VARCHAR,
+  PRIMARY KEY (market, code, period, adjustment)
+);
+
+CREATE TABLE IF NOT EXISTS indicator_bundle_state (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
+  indicator_version BIGINT NOT NULL DEFAULT 0,
+  source_bar_version BIGINT NOT NULL DEFAULT 0,
+  calculated_at TIMESTAMPTZ,
+  refresh_status VARCHAR NOT NULL DEFAULT 'preparing',
+  last_error VARCHAR,
+  PRIMARY KEY (market, code, period, adjustment)
 );
 
 CREATE TABLE IF NOT EXISTS ingestion_run (
@@ -396,6 +425,7 @@ MIGRATION_SQL = (
     "ALTER TABLE ingestion_run ADD COLUMN IF NOT EXISTS quality_status VARCHAR",
     "ALTER TABLE bar_hot ADD COLUMN IF NOT EXISTS acquired_at TIMESTAMPTZ",
     "ALTER TABLE bar_hot ADD COLUMN IF NOT EXISTS quality_status VARCHAR",
+    "ALTER TABLE bar_hot ADD COLUMN IF NOT EXISTS updated_version BIGINT DEFAULT 1",
     "ALTER TABLE ingestion_run ADD COLUMN IF NOT EXISTS market VARCHAR",
     "ALTER TABLE ingestion_run ADD COLUMN IF NOT EXISTS code VARCHAR",
     "ALTER TABLE ingestion_run ADD COLUMN IF NOT EXISTS period VARCHAR",
@@ -410,6 +440,61 @@ MIGRATION_SQL = (
         "CASE WHEN is_complete THEN 'ok' ELSE 'partial' END "
         "WHERE quality_status IS NULL"
     ),
+    "UPDATE bar_hot SET updated_version = 1 WHERE updated_version IS NULL",
+    "ALTER TABLE bar_hot ALTER COLUMN updated_version SET NOT NULL",
+    """
+    CREATE TABLE IF NOT EXISTS bar_series_state (
+      market VARCHAR NOT NULL,
+      code VARCHAR NOT NULL,
+      period VARCHAR NOT NULL,
+      adjustment VARCHAR NOT NULL,
+      bar_version BIGINT NOT NULL DEFAULT 0,
+      last_completed_bar_time TIMESTAMPTZ,
+      current_bar_time TIMESTAMPTZ,
+      last_success_at TIMESTAMPTZ,
+      quality_status VARCHAR NOT NULL DEFAULT 'partial',
+      refresh_status VARCHAR NOT NULL DEFAULT 'preparing',
+      last_error VARCHAR,
+      PRIMARY KEY (market, code, period, adjustment)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS indicator_bundle_state (
+      market VARCHAR NOT NULL,
+      code VARCHAR NOT NULL,
+      period VARCHAR NOT NULL,
+      adjustment VARCHAR NOT NULL,
+      indicator_version BIGINT NOT NULL DEFAULT 0,
+      source_bar_version BIGINT NOT NULL DEFAULT 0,
+      calculated_at TIMESTAMPTZ,
+      refresh_status VARCHAR NOT NULL DEFAULT 'preparing',
+      last_error VARCHAR,
+      PRIMARY KEY (market, code, period, adjustment)
+    )
+    """,
+    """
+    INSERT INTO bar_series_state (
+      market, code, period, adjustment, bar_version,
+      last_completed_bar_time, current_bar_time, last_success_at,
+      quality_status, refresh_status, last_error
+    )
+    SELECT
+      market, code, period, adjustment, 1,
+      MAX(bar_time) FILTER (WHERE is_complete),
+      MAX(bar_time),
+      MAX(acquired_at),
+      CASE
+        WHEN COUNT(*) FILTER (WHERE quality_status = 'error') > 0 THEN 'error'
+        WHEN COUNT(*) FILTER (WHERE quality_status = 'stale') > 0 THEN 'stale'
+        WHEN COUNT(*) FILTER (WHERE quality_status = 'partial') > 0 THEN 'partial'
+        ELSE 'ok'
+      END,
+      'fresh',
+      NULL
+    FROM bar_hot
+    GROUP BY market, code, period, adjustment
+    ON CONFLICT (market, code, period, adjustment) DO NOTHING
+    """,
     "DROP INDEX IF EXISTS indicator_macd_divergence_filter",
     "ALTER TABLE indicator_macd_divergence ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ",
     "ALTER TABLE indicator_macd_divergence ADD COLUMN IF NOT EXISTS calculated_at TIMESTAMPTZ",

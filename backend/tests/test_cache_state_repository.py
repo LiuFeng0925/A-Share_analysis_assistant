@@ -1,0 +1,226 @@
+from dataclasses import replace
+from datetime import timedelta
+
+import duckdb
+
+from a_share_radar.domain.cache_state import BarSeriesKey, RefreshStatus
+from a_share_radar.domain.models import QualityStatus
+from a_share_radar.storage.database import Database
+
+
+def test_bar_version_only_increments_when_content_changes(repository, fake_source):
+    bar = fake_source.bar_rows[0]
+    key = BarSeriesKey(bar.market, bar.code, bar.period, bar.adjustment)
+
+    first = repository.commit_bars(key, [bar], refreshed_at=bar.acquired_at)
+    unchanged = repository.commit_bars(key, [bar], refreshed_at=bar.acquired_at)
+    changed = repository.commit_bars(
+        key,
+        [
+            replace(
+                bar,
+                close_price=bar.close_price + 1,
+                acquired_at=bar.acquired_at + timedelta(minutes=1),
+            )
+        ],
+        refreshed_at=bar.acquired_at + timedelta(minutes=1),
+    )
+
+    assert first.bar_version == 1
+    assert unchanged.bar_version == 1
+    assert changed.bar_version == 2
+    assert changed.current_bar_time == bar.bar_time
+
+
+def test_bar_state_tracks_completed_time_quality_and_refresh_lifecycle(
+    repository, fake_source
+):
+    complete = replace(
+        fake_source.bar_rows[0], bar_time=fake_source.bar_rows[0].bar_time - timedelta(minutes=1)
+    )
+    current = replace(
+        fake_source.bar_rows[0],
+        is_complete=False,
+        quality_status=QualityStatus.PARTIAL,
+    )
+    key = BarSeriesKey(current.market, current.code, current.period, current.adjustment)
+
+    refreshing = repository.mark_bar_refreshing(key, current.acquired_at)
+    state = repository.commit_bars(key, [complete, current], refreshed_at=current.acquired_at)
+
+    assert refreshing.refresh_status is RefreshStatus.REFRESHING
+    assert state.refresh_status is RefreshStatus.FRESH
+    assert state.last_completed_bar_time == complete.bar_time
+    assert state.current_bar_time == current.bar_time
+    assert state.quality_status is QualityStatus.PARTIAL
+    assert state.last_success_at == current.acquired_at
+    assert state.last_error is None
+
+
+def test_bar_refresh_failure_preserves_last_successful_version(repository, fake_source):
+    bar = fake_source.bar_rows[0]
+    key = BarSeriesKey(bar.market, bar.code, bar.period, bar.adjustment)
+    committed = repository.commit_bars(key, [bar], refreshed_at=bar.acquired_at)
+
+    failed = repository.mark_bar_refresh_failed(
+        key, bar.acquired_at + timedelta(minutes=1), "上游超时"
+    )
+
+    assert committed.bar_version == 1
+    assert failed.bar_version == 1
+    assert failed.refresh_status is RefreshStatus.FAILED
+    assert failed.last_error == "上游超时"
+
+
+def test_bar_changes_only_returns_rows_updated_after_requested_version(
+    repository, fake_source
+):
+    bar = fake_source.bar_rows[0]
+    key = BarSeriesKey(bar.market, bar.code, bar.period, bar.adjustment)
+    repository.commit_bars(key, [bar], refreshed_at=bar.acquired_at)
+    changed = replace(bar, close_price=bar.close_price + 1)
+    repository.commit_bars(
+        key, [changed], refreshed_at=bar.acquired_at + timedelta(minutes=1)
+    )
+
+    changes = repository.get_bar_changes_since_version(
+        key,
+        version=1,
+        start=bar.bar_time - timedelta(minutes=1),
+        end=bar.bar_time + timedelta(minutes=1),
+    )
+
+    assert changes == [changed]
+
+
+def test_legacy_upsert_bars_keeps_series_version_and_changes_in_sync(
+    repository, fake_source
+):
+    bar = fake_source.bar_rows[0]
+    key = BarSeriesKey(bar.market, bar.code, bar.period, bar.adjustment)
+    repository.commit_bars(key, [bar], refreshed_at=bar.acquired_at)
+    changed = replace(bar, close_price=bar.close_price + 1)
+
+    repository.upsert_bars([changed])
+
+    state = repository.get_bar_series_state(key)
+    changes = repository.get_bar_changes_since_version(
+        key,
+        version=1,
+        start=bar.bar_time - timedelta(minutes=1),
+        end=bar.bar_time + timedelta(minutes=1),
+    )
+    assert state is not None
+    assert state.bar_version == 2
+    assert changes == [changed]
+
+
+def test_legacy_upsert_bars_updates_acquisition_time_without_bumping_version(
+    repository, fake_source
+):
+    bar = fake_source.bar_rows[0]
+    key = BarSeriesKey(bar.market, bar.code, bar.period, bar.adjustment)
+    repository.commit_bars(key, [bar], refreshed_at=bar.acquired_at)
+    refreshed = replace(bar, acquired_at=bar.acquired_at + timedelta(seconds=30))
+
+    repository.upsert_bars([refreshed])
+
+    state = repository.get_bar_series_state(key)
+    saved = repository.get_bars(
+        bar.market,
+        bar.code,
+        bar.period,
+        bar.bar_time,
+        bar.bar_time,
+        bar.adjustment,
+    )
+    assert state is not None
+    assert state.bar_version == 1
+    assert saved == [refreshed]
+
+
+def test_indicator_bundle_tracks_source_version_and_refresh_lifecycle(
+    repository, fake_source
+):
+    bar = fake_source.bar_rows[0]
+    key = BarSeriesKey(bar.market, bar.code, bar.period, bar.adjustment)
+
+    refreshing = repository.mark_indicator_refreshing(key, source_bar_version=3)
+    failed = repository.mark_indicator_refresh_failed(
+        key, source_bar_version=3, message="指标计算失败"
+    )
+
+    assert refreshing.indicator_version == 0
+    assert refreshing.source_bar_version == 0
+    assert refreshing.refresh_status is RefreshStatus.REFRESHING
+    assert failed.indicator_version == 0
+    assert failed.source_bar_version == 0
+    assert failed.refresh_status is RefreshStatus.FAILED
+    assert failed.last_error == "指标计算失败"
+
+
+def test_database_migration_versions_existing_bar_series_at_one(tmp_path, fake_source):
+    database_path = tmp_path / "旧版K线.duckdb"
+    bar = fake_source.bar_rows[0]
+    connection = duckdb.connect(str(database_path))
+    connection.execute(
+        """
+        CREATE TABLE bar_hot (
+          market VARCHAR NOT NULL, code VARCHAR NOT NULL, period VARCHAR NOT NULL,
+          adjustment VARCHAR NOT NULL, bar_time TIMESTAMPTZ NOT NULL,
+          open_price DOUBLE NOT NULL, high_price DOUBLE NOT NULL,
+          low_price DOUBLE NOT NULL, close_price DOUBLE NOT NULL,
+          volume BIGINT NOT NULL, amount DOUBLE NOT NULL, source VARCHAR NOT NULL,
+          is_complete BOOLEAN NOT NULL,
+          PRIMARY KEY (market, code, period, adjustment, bar_time)
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO bar_hot VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            bar.market.value,
+            bar.code,
+            bar.period,
+            bar.adjustment,
+            bar.bar_time,
+            bar.open_price,
+            bar.high_price,
+            bar.low_price,
+            bar.close_price,
+            bar.volume,
+            bar.amount,
+            bar.source,
+            bar.is_complete,
+        ),
+    )
+    connection.close()
+
+    database = Database(database_path)
+    try:
+        state = database.connection.execute(
+            """
+            SELECT bar_version, refresh_status
+            FROM bar_series_state
+            WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+            """,
+            (bar.market.value, bar.code, bar.period, bar.adjustment),
+        ).fetchone()
+        updated_version = database.connection.execute(
+            "SELECT updated_version FROM bar_hot"
+        ).fetchone()[0]
+        nullable = database.connection.execute(
+            """
+            SELECT "notnull"
+            FROM pragma_table_info('bar_hot')
+            WHERE name = 'updated_version'
+            """
+        ).fetchone()[0]
+    finally:
+        database.close()
+
+    assert state == (1, RefreshStatus.FRESH.value)
+    assert updated_version == 1
+    assert nullable is True

@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -9,6 +9,12 @@ from zoneinfo import ZoneInfo
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from a_share_radar.domain.cache_state import (
+    BarSeriesKey,
+    BarSeriesState,
+    IndicatorBundleState,
+    RefreshStatus,
+)
 from a_share_radar.domain.indicators import (
     BandPosition,
     BandQuality,
@@ -812,40 +818,446 @@ class MarketRepository:
             ).fetchall()
         return {row[0] for row in rows}
 
-    def upsert_bars(self, bars: Iterable[Bar]) -> None:
-        rows = [
+    def get_bar_series_state(self, key: BarSeriesKey) -> BarSeriesState | None:
+        with self.database.lock:
+            return self._load_bar_series_state(self.database.connection, key)
+
+    def mark_bar_refreshing(self, key: BarSeriesKey, at: datetime) -> BarSeriesState:
+        del at
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO bar_series_state (
+                      market, code, period, adjustment, refresh_status, last_error
+                    ) VALUES (?, ?, ?, ?, ?, NULL)
+                    ON CONFLICT (market, code, period, adjustment) DO UPDATE SET
+                      refresh_status = EXCLUDED.refresh_status,
+                      last_error = NULL
+                    """,
+                    (*self._key_values(key), RefreshStatus.REFRESHING.value),
+                )
+                state = self._load_bar_series_state(connection, key)
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        assert state is not None
+        return state
+
+    def mark_bar_refresh_failed(
+        self, key: BarSeriesKey, at: datetime, message: str
+    ) -> BarSeriesState:
+        del at
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO bar_series_state (
+                      market, code, period, adjustment, refresh_status, last_error
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (market, code, period, adjustment) DO UPDATE SET
+                      refresh_status = EXCLUDED.refresh_status,
+                      last_error = EXCLUDED.last_error
+                    """,
+                    (*self._key_values(key), RefreshStatus.FAILED.value, message),
+                )
+                state = self._load_bar_series_state(connection, key)
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        assert state is not None
+        return state
+
+    def commit_bars(
+        self, key: BarSeriesKey, bars: Sequence[Bar], refreshed_at: datetime
+    ) -> BarSeriesState:
+        serialized = self._serialize_bar_commit(key, bars)
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                state = self._commit_serialized_bars(
+                    connection, key, serialized, refreshed_at
+                )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        assert state is not None
+        return state
+
+    def _commit_serialized_bars(
+        self,
+        connection,
+        key: BarSeriesKey,
+        serialized: dict[datetime, Bar],
+        refreshed_at: datetime,
+        *,
+        update_unchanged_acquired_at: bool = False,
+    ) -> BarSeriesState:
+        previous = self._load_bar_series_state(connection, key)
+        existing_by_time = self._load_existing_bar_values(connection, key, list(serialized))
+        changed = [
+            bar
+            for bar_time, bar in serialized.items()
+            if self._bar_content_values(bar) != existing_by_time.get(bar_time)
+        ]
+        unchanged = [
+            bar
+            for bar_time, bar in serialized.items()
+            if bar_time in existing_by_time
+            and self._bar_content_values(bar) == existing_by_time[bar_time]
+        ]
+        version = (previous.bar_version if previous is not None else 0) + bool(changed)
+        if changed:
+            connection.executemany(
+                """
+                INSERT INTO bar_hot (
+                  market, code, period, adjustment, bar_time,
+                  open_price, high_price, low_price, close_price,
+                  volume, amount, source, is_complete, acquired_at,
+                  quality_status, updated_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (market, code, period, adjustment, bar_time) DO UPDATE SET
+                  open_price = EXCLUDED.open_price,
+                  high_price = EXCLUDED.high_price,
+                  low_price = EXCLUDED.low_price,
+                  close_price = EXCLUDED.close_price,
+                  volume = EXCLUDED.volume,
+                  amount = EXCLUDED.amount,
+                  source = EXCLUDED.source,
+                  is_complete = EXCLUDED.is_complete,
+                  acquired_at = EXCLUDED.acquired_at,
+                  quality_status = EXCLUDED.quality_status,
+                  updated_version = EXCLUDED.updated_version
+                """,
+                [self._bar_commit_values(bar, version) for bar in changed],
+            )
+        if update_unchanged_acquired_at and unchanged:
+            connection.executemany(
+                """
+                UPDATE bar_hot SET acquired_at = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+                  AND bar_time = ?
+                """,
+                [
+                    (
+                        bar.acquired_at,
+                        bar.market.value,
+                        bar.code,
+                        bar.period,
+                        bar.adjustment,
+                        bar.bar_time,
+                    )
+                    for bar in unchanged
+                ],
+            )
+        completed_at, current_at, quality_status = self._bar_series_summary(connection, key)
+        connection.execute(
+            """
+            INSERT INTO bar_series_state (
+              market, code, period, adjustment, bar_version,
+              last_completed_bar_time, current_bar_time, last_success_at,
+              quality_status, refresh_status, last_error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            ON CONFLICT (market, code, period, adjustment) DO UPDATE SET
+              bar_version = EXCLUDED.bar_version,
+              last_completed_bar_time = EXCLUDED.last_completed_bar_time,
+              current_bar_time = EXCLUDED.current_bar_time,
+              last_success_at = EXCLUDED.last_success_at,
+              quality_status = EXCLUDED.quality_status,
+              refresh_status = EXCLUDED.refresh_status,
+              last_error = NULL
+            """,
             (
+                *self._key_values(key),
+                version,
+                completed_at,
+                current_at,
+                refreshed_at,
+                quality_status.value,
+                RefreshStatus.FRESH.value,
+            ),
+        )
+        state = self._load_bar_series_state(connection, key)
+        assert state is not None
+        return state
+
+    def get_bar_changes_since_version(
+        self,
+        key: BarSeriesKey,
+        version: int,
+        start: datetime,
+        end: datetime,
+    ) -> list[Bar]:
+        with self.database.lock:
+            rows = self.database.connection.execute(
+                """
+                SELECT code, market, period, adjustment, CAST(bar_time AS VARCHAR),
+                       open_price, high_price, low_price, close_price,
+                       volume, amount, source, is_complete,
+                       CAST(acquired_at AS VARCHAR), quality_status
+                FROM bar_hot
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+                  AND updated_version > ? AND bar_time BETWEEN ? AND ?
+                ORDER BY bar_time ASC
+                """,
+                (*self._key_values(key), version, start, end),
+            ).fetchall()
+        return [self._bar_from_row(row) for row in rows]
+
+    def get_indicator_bundle_state(
+        self, key: BarSeriesKey
+    ) -> IndicatorBundleState | None:
+        with self.database.lock:
+            return self._load_indicator_bundle_state(self.database.connection, key)
+
+    def mark_indicator_refreshing(
+        self, key: BarSeriesKey, source_bar_version: int
+    ) -> IndicatorBundleState:
+        del source_bar_version
+        return self._set_indicator_refresh_status(key, RefreshStatus.REFRESHING, None)
+
+    def mark_indicator_refresh_failed(
+        self, key: BarSeriesKey, source_bar_version: int, message: str
+    ) -> IndicatorBundleState:
+        del source_bar_version
+        return self._set_indicator_refresh_status(key, RefreshStatus.FAILED, message)
+
+    def _set_indicator_refresh_status(
+        self, key: BarSeriesKey, status: RefreshStatus, message: str | None
+    ) -> IndicatorBundleState:
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO indicator_bundle_state (
+                      market, code, period, adjustment, refresh_status, last_error
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (market, code, period, adjustment) DO UPDATE SET
+                      refresh_status = EXCLUDED.refresh_status,
+                      last_error = EXCLUDED.last_error
+                    """,
+                    (*self._key_values(key), status.value, message),
+                )
+                state = self._load_indicator_bundle_state(connection, key)
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        assert state is not None
+        return state
+
+    @staticmethod
+    def _key_values(key: BarSeriesKey) -> tuple[str, str, str, str]:
+        return key.market.value, key.code, key.period, key.adjustment
+
+    @classmethod
+    def _serialize_bar_commit(
+        cls, key: BarSeriesKey, bars: Sequence[Bar]
+    ) -> dict[datetime, Bar]:
+        if not key.code or not key.period or not key.adjustment:
+            raise ValueError("K 线序列键不能为空")
+        serialized: dict[datetime, Bar] = {}
+        for bar in bars:
+            if cls._key_values(key) != (
                 bar.market.value,
                 bar.code,
                 bar.period,
                 bar.adjustment,
-                bar.bar_time,
-                bar.open_price,
-                bar.high_price,
-                bar.low_price,
-                bar.close_price,
-                bar.volume,
-                bar.amount,
-                bar.source,
-                bar.is_complete,
-                bar.acquired_at,
-                bar.quality_status.value,
-            )
-            for bar in bars
-        ]
-        if not rows:
+            ):
+                raise ValueError("提交的 K 线必须属于同一序列键")
+            serialized[bar.bar_time] = bar
+        return serialized
+
+    @staticmethod
+    def _bar_content_values(bar: Bar) -> tuple[object, ...]:
+        return (
+            bar.open_price,
+            bar.high_price,
+            bar.low_price,
+            bar.close_price,
+            bar.volume,
+            bar.amount,
+            bar.source,
+            bar.is_complete,
+            bar.quality_status.value,
+        )
+
+    @staticmethod
+    def _bar_from_row(row: tuple[object, ...]) -> Bar:
+        return Bar(
+            code=row[0],
+            market=Market(row[1]),
+            period=row[2],
+            adjustment=row[3],
+            bar_time=datetime.fromisoformat(row[4]),
+            open_price=row[5],
+            high_price=row[6],
+            low_price=row[7],
+            close_price=row[8],
+            volume=row[9],
+            amount=row[10],
+            source=row[11],
+            is_complete=row[12],
+            acquired_at=datetime.fromisoformat(row[13]),
+            quality_status=QualityStatus(row[14]),
+        )
+
+    @classmethod
+    def _bar_commit_values(cls, bar: Bar, version: int) -> tuple[object, ...]:
+        return (
+            bar.market.value,
+            bar.code,
+            bar.period,
+            bar.adjustment,
+            bar.bar_time,
+            *cls._bar_content_values(bar)[:6],
+            bar.source,
+            bar.is_complete,
+            bar.acquired_at,
+            bar.quality_status.value,
+            version,
+        )
+
+    def _load_existing_bar_values(
+        self, connection, key: BarSeriesKey, bar_times: list[datetime]
+    ) -> dict[datetime, tuple[object, ...]]:
+        if not bar_times:
+            return {}
+        placeholders = ", ".join("?" for _ in bar_times)
+        rows = connection.execute(
+            f"""
+            SELECT CAST(bar_time AS VARCHAR), open_price, high_price, low_price, close_price,
+                   volume, amount, source, is_complete, quality_status
+            FROM bar_hot
+            WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+              AND bar_time IN ({placeholders})
+            """,
+            (*self._key_values(key), *bar_times),
+        ).fetchall()
+        return {datetime.fromisoformat(row[0]): tuple(row[1:]) for row in rows}
+
+    def _bar_series_summary(
+        self, connection, key: BarSeriesKey
+    ) -> tuple[datetime | None, datetime | None, QualityStatus]:
+        completed_at, current_at = connection.execute(
+            """
+            SELECT
+              CAST(MAX(bar_time) FILTER (WHERE is_complete) AS VARCHAR),
+              CAST(MAX(bar_time) AS VARCHAR)
+            FROM bar_hot
+            WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+            """,
+            self._key_values(key),
+        ).fetchone()
+        if current_at is None:
+            return completed_at, current_at, QualityStatus.PARTIAL
+        quality = connection.execute(
+            """
+            SELECT quality_status FROM bar_hot
+            WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+            ORDER BY bar_time DESC
+            LIMIT 1
+            """,
+            self._key_values(key),
+        ).fetchone()[0]
+        return (
+            datetime.fromisoformat(completed_at) if completed_at is not None else None,
+            datetime.fromisoformat(current_at),
+            QualityStatus(quality),
+        )
+
+    def _load_bar_series_state(self, connection, key: BarSeriesKey) -> BarSeriesState | None:
+        row = connection.execute(
+            """
+            SELECT bar_version,
+                   CAST(last_completed_bar_time AS VARCHAR),
+                   CAST(current_bar_time AS VARCHAR),
+                   CAST(last_success_at AS VARCHAR),
+                   quality_status, refresh_status, last_error
+            FROM bar_series_state
+            WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+            """,
+            self._key_values(key),
+        ).fetchone()
+        if row is None:
+            return None
+        return BarSeriesState(
+            key=key,
+            bar_version=row[0],
+            last_completed_bar_time=(
+                datetime.fromisoformat(row[1]) if row[1] is not None else None
+            ),
+            current_bar_time=datetime.fromisoformat(row[2]) if row[2] is not None else None,
+            last_success_at=datetime.fromisoformat(row[3]) if row[3] is not None else None,
+            quality_status=QualityStatus(row[4]),
+            refresh_status=RefreshStatus(row[5]),
+            last_error=row[6],
+        )
+
+    def _load_indicator_bundle_state(
+        self, connection, key: BarSeriesKey
+    ) -> IndicatorBundleState | None:
+        row = connection.execute(
+            """
+            SELECT indicator_version, source_bar_version,
+                   CAST(calculated_at AS VARCHAR), refresh_status, last_error
+            FROM indicator_bundle_state
+            WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+            """,
+            self._key_values(key),
+        ).fetchone()
+        if row is None:
+            return None
+        return IndicatorBundleState(
+            key=key,
+            indicator_version=row[0],
+            source_bar_version=row[1],
+            calculated_at=datetime.fromisoformat(row[2]) if row[2] is not None else None,
+            refresh_status=RefreshStatus(row[3]),
+            last_error=row[4],
+        )
+
+    def upsert_bars(self, bars: Iterable[Bar]) -> None:
+        grouped: dict[BarSeriesKey, list[Bar]] = {}
+        for bar in bars:
+            key = BarSeriesKey(bar.market, bar.code, bar.period, bar.adjustment)
+            grouped.setdefault(key, []).append(bar)
+        if not grouped:
             return
-        with self.database.lock:
-            self._transactional_executemany(
-                """
-                INSERT OR REPLACE INTO bar_hot (
-                  market, code, period, adjustment, bar_time,
-                  open_price, high_price, low_price, close_price,
-                  volume, amount, source, is_complete, acquired_at, quality_status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
+        commits = [
+            (
+                key,
+                self._serialize_bar_commit(key, series),
+                max(bar.acquired_at for bar in series),
             )
+            for key, series in grouped.items()
+        ]
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                for key, serialized, refreshed_at in commits:
+                    self._commit_serialized_bars(
+                        connection,
+                        key,
+                        serialized,
+                        refreshed_at,
+                        update_unchanged_acquired_at=True,
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
 
     def list_all_stocks(self) -> list[Stock]:
         with self.database.lock:
