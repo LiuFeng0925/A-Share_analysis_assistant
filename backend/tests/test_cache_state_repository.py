@@ -5,7 +5,31 @@ import duckdb
 
 from a_share_radar.domain.cache_state import BarSeriesKey, RefreshStatus
 from a_share_radar.domain.models import QualityStatus
+from a_share_radar.services.bbiboll import calculate_bbiboll_series
+from a_share_radar.services.boll import calculate_boll_series
+from a_share_radar.services.dmi import calculate_dmi_series
+from a_share_radar.services.kdj import calculate_kdj_series
+from a_share_radar.services.macd import calculate_macd_series
+from a_share_radar.services.psy import calculate_psy_series
 from a_share_radar.storage.database import Database
+
+
+def _indicator_calculations(bars, now):
+    arguments = {
+        "latest_quote": None,
+        "trading_days": sorted({bar.bar_time.date() for bar in bars}),
+        "now": now,
+        "market_open": False,
+        "period": bars[0].period,
+    }
+    return {
+        "macd": calculate_macd_series(bars, **arguments),
+        "kdj": calculate_kdj_series(bars, **arguments),
+        "boll": calculate_boll_series(bars, **arguments),
+        "bbiboll": calculate_bbiboll_series(bars, **arguments),
+        "psy": calculate_psy_series(bars, **arguments),
+        "dmi": calculate_dmi_series(bars, **arguments),
+    }
 
 
 def test_bar_version_only_increments_when_content_changes(repository, fake_source):
@@ -212,6 +236,103 @@ def test_indicator_bundle_tracks_source_version_and_refresh_lifecycle(
     assert failed.source_bar_version == 0
     assert failed.refresh_status is RefreshStatus.FAILED
     assert failed.last_error == "指标计算失败"
+
+
+def test_commit_indicator_bundle_advances_source_without_version_for_metadata_only_change(
+    repository, fake_source
+):
+    bars = [fake_source.bar_rows[0]]
+    now = bars[-1].acquired_at
+    key = BarSeriesKey(bars[0].market, bars[0].code, bars[0].period, bars[0].adjustment)
+    calculations = _indicator_calculations(bars, now)
+    repository.commit_bars(key, bars, refreshed_at=now)
+
+    first = repository.commit_indicator_bundle(
+        key,
+        source_bar_version=1,
+        calculated_at=now,
+        **calculations,
+    )
+    metadata_only = {
+        name: replace(calculation, summary=replace(calculation.summary, calculated_at=now + timedelta(minutes=1)))
+        for name, calculation in calculations.items()
+    }
+    repository.commit_bars(
+        key,
+        [replace(bars[-1], close_price=bars[-1].close_price + 1)],
+        refreshed_at=now + timedelta(minutes=1),
+    )
+    second = repository.commit_indicator_bundle(
+        key,
+        source_bar_version=2,
+        calculated_at=now + timedelta(minutes=1),
+        **metadata_only,
+    )
+
+    assert first.indicator_version == 1
+    assert first.source_bar_version == 1
+    assert second.indicator_version == 1
+    assert second.source_bar_version == 2
+    assert second.calculated_at == now + timedelta(minutes=1)
+    assert second.refresh_status is RefreshStatus.FRESH
+
+
+def test_partial_indicator_bundle_commit_keeps_failed_indicator_and_complete_source_version(
+    repository, fake_source
+):
+    bars = [fake_source.bar_rows[0]]
+    now = bars[-1].acquired_at
+    key = BarSeriesKey(bars[0].market, bars[0].code, bars[0].period, bars[0].adjustment)
+    calculations = _indicator_calculations(bars, now)
+    repository.commit_bars(key, bars, refreshed_at=now)
+    repository.commit_indicator_bundle(
+        key,
+        source_bar_version=1,
+        calculated_at=now,
+        **calculations,
+    )
+    changed_macd = replace(
+        calculations["macd"],
+        summary=replace(calculations["macd"].summary, status="新版 MACD"),
+    )
+    repository.commit_bars(
+        key,
+        [replace(bars[-1], close_price=bars[-1].close_price + 1)],
+        refreshed_at=now + timedelta(minutes=1),
+    )
+
+    failed = repository.commit_indicator_bundle(
+        key,
+        source_bar_version=2,
+        calculated_at=now + timedelta(minutes=1),
+        macd=changed_macd,
+        kdj=None,
+        boll=calculations["boll"],
+        bbiboll=calculations["bbiboll"],
+        psy=calculations["psy"],
+        dmi=calculations["dmi"],
+    )
+
+    assert failed.indicator_version == 2
+    assert failed.source_bar_version == 1
+    assert failed.refresh_status is RefreshStatus.FAILED
+    assert repository.get_macd(key.market, key.code, key.period) == changed_macd
+    assert repository.get_kdj(key.market, key.code, key.period) == calculations["kdj"]
+
+    recovered = repository.commit_indicator_bundle(
+        key,
+        source_bar_version=2,
+        calculated_at=now + timedelta(minutes=2),
+        macd=changed_macd,
+        kdj=calculations["kdj"],
+        boll=calculations["boll"],
+        bbiboll=calculations["bbiboll"],
+        psy=calculations["psy"],
+        dmi=calculations["dmi"],
+    )
+    assert recovered.indicator_version == 2
+    assert recovered.source_bar_version == 2
+    assert recovered.refresh_status is RefreshStatus.FRESH
 
 
 def test_database_migration_versions_existing_bar_series_at_one(tmp_path, fake_source):

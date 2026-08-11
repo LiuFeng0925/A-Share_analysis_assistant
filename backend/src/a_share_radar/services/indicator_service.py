@@ -1,10 +1,17 @@
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import replace
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from a_share_radar.domain.cache_state import (
+    BarSeriesKey,
+    IndicatorBundleState,
+    RefreshPriority,
+    RefreshStatus,
+)
 from a_share_radar.domain.indicators import (
     BbiBollCalculation,
     BollCalculation,
@@ -23,10 +30,18 @@ from a_share_radar.services.dmi import calculate_dmi_series
 from a_share_radar.services.kdj import calculate_kdj_series
 from a_share_radar.services.macd import calculate_macd_series
 from a_share_radar.services.psy import calculate_psy_series
-from a_share_radar.storage.repository import MarketRepository, StockQuoteRow
+from a_share_radar.services.refresh_coordinator import RefreshCoordinator, RefreshKey
+from a_share_radar.storage.repository import (
+    MarketRepository,
+    StaleBarVersionError,
+    StockQuoteRow,
+)
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+_MARKET_OPEN_OVERRIDE: ContextVar[bool | None] = ContextVar(
+    "indicator_market_open_override", default=None
+)
 MACD_DIVERGENCE_ALGORITHM_VERSION = datetime(2026, 8, 7, 23, 55, tzinfo=SHANGHAI)
 DMI_ALGORITHM_VERSION = datetime(2026, 8, 10, 23, 35, tzinfo=SHANGHAI)
 MACD_LOOKBACK_DAYS = 220
@@ -60,6 +75,27 @@ BAND_LOOKBACK_DAYS_BY_PERIOD = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class IndicatorBundle:
+    macd: MacdCalculation | None
+    kdj: KdjCalculation | None
+    boll: BollCalculation | None
+    bbiboll: BbiBollCalculation | None
+    psy: PsyCalculation | None
+    dmi: DmiCalculation | None
+    state: IndicatorBundleState
+
+
+@dataclass(frozen=True, slots=True)
+class _CalculatedBundle:
+    macd: MacdCalculation | None
+    kdj: KdjCalculation | None
+    boll: BollCalculation | None
+    bbiboll: BbiBollCalculation | None
+    psy: PsyCalculation | None
+    dmi: DmiCalculation | None
+
+
 async def _run_repository_call[Result](
     function: Callable[..., Result], *args: object, **kwargs: object
 ) -> Result:
@@ -74,9 +110,293 @@ async def _run_repository_call[Result](
 
 
 class IndicatorService:
-    def __init__(self, repository: MarketRepository, bar_service=None):
+    def __init__(
+        self,
+        repository: MarketRepository,
+        bar_service=None,
+        coordinator: RefreshCoordinator | None = None,
+    ):
         self.repository = repository
         self.bar_service = bar_service
+        self.coordinator = coordinator or RefreshCoordinator(worker_count=2)
+        self._latest_requested_versions: dict[BarSeriesKey, int] = {}
+
+    async def get_cached_bundle(self, key: BarSeriesKey) -> IndicatorBundle | None:
+        state = await _run_repository_call(
+            self.repository.get_indicator_bundle_state, key
+        )
+        if state is None:
+            return None
+        macd, kdj, boll, bbiboll, psy, dmi = await asyncio.gather(
+            _run_repository_call(
+                self.repository.get_macd, key.market, key.code, key.period
+            ),
+            _run_repository_call(
+                self.repository.get_kdj, key.market, key.code, key.period
+            ),
+            _run_repository_call(
+                self.repository.get_boll, key.market, key.code, key.period
+            ),
+            _run_repository_call(
+                self.repository.get_bbiboll, key.market, key.code, key.period
+            ),
+            _run_repository_call(
+                self.repository.get_psy, key.market, key.code, key.period
+            ),
+            _run_repository_call(
+                self.repository.get_dmi, key.market, key.code, key.period
+            ),
+        )
+        return IndicatorBundle(macd, kdj, boll, bbiboll, psy, dmi, state)
+
+    async def request_bundle_refresh(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        key: BarSeriesKey,
+        source_bar_version: int,
+        priority: RefreshPriority = RefreshPriority.ACTIVE_DETAIL,
+    ) -> bool:
+        self._validate_bundle_request(stock, now, key)
+        self._latest_requested_versions[key] = max(
+            source_bar_version,
+            self._latest_requested_versions.get(key, source_bar_version),
+        )
+        current = await _run_repository_call(
+            self.repository.get_indicator_bundle_state, key
+        )
+        if (
+            current is not None
+            and current.source_bar_version == source_bar_version
+            and current.refresh_status is RefreshStatus.FRESH
+        ):
+            self._latest_requested_versions.pop(key, None)
+            return False
+        await self.coordinator.start()
+        refresh_key = RefreshKey(
+            "indicators",
+            key.market.value,
+            key.code,
+            key.period,
+            key.adjustment,
+        )
+
+        async def operation() -> None:
+            target_version = source_bar_version
+            try:
+                while True:
+                    await self.refresh_bundle(
+                        stock,
+                        now,
+                        key,
+                        source_bar_version=target_version,
+                    )
+                    bar_state = await _run_repository_call(
+                        self.repository.get_bar_series_state, key
+                    )
+                    latest_version = max(
+                        target_version,
+                        self._latest_requested_versions.get(key, target_version),
+                        bar_state.bar_version if bar_state is not None else target_version,
+                    )
+                    if latest_version <= target_version:
+                        return
+                    target_version = latest_version
+            finally:
+                if self._latest_requested_versions.get(key, 0) <= target_version:
+                    self._latest_requested_versions.pop(key, None)
+
+        return await self.coordinator.submit(refresh_key, priority, operation)
+
+    async def refresh_bundle(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        key: BarSeriesKey,
+        source_bar_version: int,
+    ) -> IndicatorBundle:
+        self._validate_bundle_request(stock, now, key)
+        before = await _run_repository_call(
+            self.repository.get_bar_series_state, key
+        )
+        if before is None or before.bar_version != source_bar_version:
+            if before is not None:
+                await self.request_bundle_refresh(
+                    stock,
+                    now,
+                    key,
+                    before.bar_version,
+                )
+            return await self._cached_bundle_with_state(key, source_bar_version)
+
+        await _run_repository_call(
+            self.repository.mark_indicator_refreshing,
+            key,
+            source_bar_version,
+        )
+        lookback_days = BAND_LOOKBACK_DAYS_BY_PERIOD[key.period]
+        start = datetime.combine(
+            now.date() - timedelta(days=lookback_days),
+            time.min,
+            tzinfo=SHANGHAI,
+        )
+        end = datetime.combine(now.date(), time(23, 59, 59), tzinfo=SHANGHAI)
+        bars, latest_quote, trading_days = await asyncio.gather(
+            _run_repository_call(
+                self.repository.get_bars,
+                key.market,
+                key.code,
+                key.period,
+                start,
+                end,
+                key.adjustment,
+            ),
+            self._latest_quote(stock),
+            _run_repository_call(self.repository.list_trading_days),
+        )
+        market_open_override = _MARKET_OPEN_OVERRIDE.get()
+        market_open = (
+            self._market_is_open(now, trading_days)
+            if market_open_override is None
+            else market_open_override
+        )
+        calculated = await asyncio.to_thread(
+            self._calculate_bundle,
+            bars,
+            latest_quote=latest_quote,
+            trading_days=sorted(trading_days),
+            now=now,
+            market_open=market_open,
+            period=key.period,
+        )
+        after = await _run_repository_call(
+            self.repository.get_bar_series_state, key
+        )
+        if after is None or after.bar_version != source_bar_version:
+            await _run_repository_call(
+                self.repository.mark_indicator_refresh_failed,
+                key,
+                source_bar_version,
+                "K 线版本已更新，等待最新版指标重算",
+            )
+            if after is not None:
+                await self.request_bundle_refresh(
+                    stock,
+                    now,
+                    key,
+                    after.bar_version,
+                )
+            return await self._cached_bundle_with_state(key, source_bar_version)
+
+        try:
+            await _run_repository_call(
+                self.repository.commit_indicator_bundle,
+                key,
+                source_bar_version=source_bar_version,
+                calculated_at=now,
+                macd=calculated.macd,
+                kdj=calculated.kdj,
+                boll=calculated.boll,
+                bbiboll=calculated.bbiboll,
+                psy=calculated.psy,
+                dmi=calculated.dmi,
+            )
+        except StaleBarVersionError:
+            latest = await _run_repository_call(
+                self.repository.get_bar_series_state, key
+            )
+            if latest is not None:
+                await self.request_bundle_refresh(
+                    stock,
+                    now,
+                    key,
+                    latest.bar_version,
+                )
+            return await self._cached_bundle_with_state(key, source_bar_version)
+        return await self._cached_bundle_with_state(key, source_bar_version)
+
+    async def _cached_bundle_with_state(
+        self, key: BarSeriesKey, source_bar_version: int
+    ) -> IndicatorBundle:
+        bundle = await self.get_cached_bundle(key)
+        if bundle is not None:
+            return bundle
+        state = await _run_repository_call(
+            self.repository.mark_indicator_refresh_failed,
+            key,
+            source_bar_version,
+            "缺少可用的 K 线版本",
+        )
+        return IndicatorBundle(None, None, None, None, None, None, state)
+
+    @staticmethod
+    def _validate_bundle_request(
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        key: BarSeriesKey,
+    ) -> None:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("指标集合刷新时间必须包含时区")
+        if key.period not in SUPPORTED_INDICATOR_PERIODS:
+            raise ValueError(f"不支持的指标周期：{key.period}")
+        expected_adjustment = "none" if key.period == "1m" else "qfq"
+        if (
+            (stock.market, stock.code) != (key.market, key.code)
+            or key.adjustment != expected_adjustment
+        ):
+            raise ValueError("股票、周期与 K 线序列键不一致")
+
+    @staticmethod
+    def _market_is_open(now: datetime, trading_days: set) -> bool:
+        local_now = now.astimezone(SHANGHAI)
+        current_time = local_now.time()
+        return bool(
+            local_now.date() in trading_days
+            and (
+                time(9, 30) <= current_time <= time(11, 30)
+                or time(13, 0) <= current_time <= time(15, 0)
+            )
+        )
+
+    @staticmethod
+    def _calculate_bundle(
+        bars,
+        *,
+        latest_quote,
+        trading_days,
+        now: datetime,
+        market_open: bool,
+        period: str,
+    ) -> _CalculatedBundle:
+        arguments = {
+            "latest_quote": latest_quote,
+            "trading_days": trading_days,
+            "now": now,
+            "market_open": market_open,
+            "period": period,
+        }
+        results: dict[str, object | None] = {}
+        for name, calculate in (
+            ("macd", calculate_macd_series),
+            ("kdj", calculate_kdj_series),
+            ("boll", calculate_boll_series),
+            ("bbiboll", calculate_bbiboll_series),
+            ("psy", calculate_psy_series),
+            ("dmi", calculate_dmi_series),
+        ):
+            try:
+                results[name] = calculate(bars, **arguments)
+            except Exception:
+                results[name] = None
+                logger.exception("计算 %s 指标失败", name.upper())
+        return _CalculatedBundle(
+            macd=results["macd"],
+            kdj=results["kdj"],
+            boll=results["boll"],
+            bbiboll=results["bbiboll"],
+            psy=results["psy"],
+            dmi=results["dmi"],
+        )
 
     async def get_stock_macd(
         self,
@@ -88,23 +408,9 @@ class IndicatorService:
     ) -> MacdCalculation | None:
         if period not in SUPPORTED_MACD_PERIODS:
             raise ValueError(f"不支持的 MACD 周期：{period}")
-        await self._ensure_period_bars(stock, now, period)
-        calculation = await _run_repository_call(
+        return await _run_repository_call(
             self.repository.get_macd, stock.market, stock.code, period
         )
-        if calculation is None or await self._macd_is_stale(
-            calculation, stock, now, market_open=market_open
-        ):
-            await self.refresh_stock_macd(
-                stock,
-                now,
-                market_open=market_open,
-                period=period,
-            )
-            calculation = await _run_repository_call(
-                self.repository.get_macd, stock.market, stock.code, period
-            )
-        return calculation
 
     async def get_stock_kdj(
         self,
@@ -116,28 +422,9 @@ class IndicatorService:
     ) -> KdjCalculation | None:
         if period not in SUPPORTED_INDICATOR_PERIODS:
             raise ValueError(f"不支持的 KDJ 周期：{period}")
-        await self._ensure_period_bars(stock, now, period)
-        bar_fetch_failed = await self._latest_bar_fetch_failed(stock, period)
-        calculation = await _run_repository_call(
+        return await _run_repository_call(
             self.repository.get_kdj, stock.market, stock.code, period
         )
-        if bar_fetch_failed and calculation is not None:
-            return _with_kdj_quality(calculation, KdjQuality.ERROR)
-        if calculation is None or await self._indicator_is_stale(
-            calculation, stock, now, market_open=market_open
-        ):
-            await self.refresh_stock_kdj(
-                stock,
-                now,
-                market_open=market_open,
-                period=period,
-            )
-            calculation = await _run_repository_call(
-                self.repository.get_kdj, stock.market, stock.code, period
-            )
-        if bar_fetch_failed and calculation is not None:
-            return _with_kdj_quality(calculation, KdjQuality.ERROR)
-        return calculation
 
     async def get_stock_boll(
         self,
@@ -147,14 +434,10 @@ class IndicatorService:
         market_open: bool,
         period: str = "1d",
     ) -> BollCalculation | None:
-        return await self._get_stock_band(
-            stock,
-            now,
-            market_open=market_open,
-            period=period,
-            repository_get=self.repository.get_boll,
-            refresh=self.refresh_stock_boll,
-            label="BOLL",
+        if period not in SUPPORTED_INDICATOR_PERIODS:
+            raise ValueError(f"不支持的 BOLL 周期：{period}")
+        return await _run_repository_call(
+            self.repository.get_boll, stock.market, stock.code, period
         )
 
     async def get_stock_bbiboll(
@@ -165,14 +448,10 @@ class IndicatorService:
         market_open: bool,
         period: str = "1d",
     ) -> BbiBollCalculation | None:
-        return await self._get_stock_band(
-            stock,
-            now,
-            market_open=market_open,
-            period=period,
-            repository_get=self.repository.get_bbiboll,
-            refresh=self.refresh_stock_bbiboll,
-            label="BBIBOLL",
+        if period not in SUPPORTED_INDICATOR_PERIODS:
+            raise ValueError(f"不支持的 BBIBOLL 周期：{period}")
+        return await _run_repository_call(
+            self.repository.get_bbiboll, stock.market, stock.code, period
         )
 
     async def get_stock_psy(
@@ -185,28 +464,9 @@ class IndicatorService:
     ) -> PsyCalculation | None:
         if period not in SUPPORTED_INDICATOR_PERIODS:
             raise ValueError(f"不支持的 PSY 周期：{period}")
-        await self._ensure_period_bars(stock, now, period)
-        bar_fetch_failed = await self._latest_bar_fetch_failed(stock, period)
-        calculation = await _run_repository_call(
+        return await _run_repository_call(
             self.repository.get_psy, stock.market, stock.code, period
         )
-        if bar_fetch_failed and calculation is not None:
-            return _with_psy_quality(calculation, PsyQuality.ERROR)
-        if calculation is None or await self._indicator_is_stale(
-            calculation, stock, now, market_open=market_open
-        ):
-            await self.refresh_stock_psy(
-                stock,
-                now,
-                market_open=market_open,
-                period=period,
-            )
-            calculation = await _run_repository_call(
-                self.repository.get_psy, stock.market, stock.code, period
-            )
-        if bar_fetch_failed and calculation is not None:
-            return _with_psy_quality(calculation, PsyQuality.ERROR)
-        return calculation
 
     async def get_stock_dmi(
         self,
@@ -218,28 +478,9 @@ class IndicatorService:
     ) -> DmiCalculation | None:
         if period not in SUPPORTED_INDICATOR_PERIODS:
             raise ValueError(f"不支持的 DMI 周期：{period}")
-        await self._ensure_period_bars(stock, now, period)
-        bar_fetch_failed = await self._latest_bar_fetch_failed(stock, period)
-        calculation = await _run_repository_call(
+        return await _run_repository_call(
             self.repository.get_dmi, stock.market, stock.code, period
         )
-        if bar_fetch_failed and calculation is not None:
-            return _with_dmi_quality(calculation, DmiQuality.ERROR)
-        if calculation is None or await self._indicator_is_stale(
-            calculation, stock, now, market_open=market_open
-        ):
-            await self.refresh_stock_dmi(
-                stock,
-                now,
-                market_open=market_open,
-                period=period,
-            )
-            calculation = await _run_repository_call(
-                self.repository.get_dmi, stock.market, stock.code, period
-            )
-        if bar_fetch_failed and calculation is not None:
-            return _with_dmi_quality(calculation, DmiQuality.ERROR)
-        return calculation
 
     async def _get_stock_band(
         self,
@@ -275,6 +516,10 @@ class IndicatorService:
         market_open: bool,
         period: str = "1d",
     ) -> None:
+        await self._refresh_stock_bundle_compat(
+            stock, now, market_open=market_open, period=period, label="MACD"
+        )
+        return
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("MACD 刷新时间必须包含时区")
         if period not in SUPPORTED_MACD_PERIODS:
@@ -316,6 +561,10 @@ class IndicatorService:
         market_open: bool,
         period: str = "1d",
     ) -> None:
+        await self._refresh_stock_bundle_compat(
+            stock, now, market_open=market_open, period=period, label="KDJ"
+        )
+        return
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("KDJ 刷新时间必须包含时区")
         if period not in SUPPORTED_INDICATOR_PERIODS:
@@ -355,6 +604,10 @@ class IndicatorService:
         market_open: bool,
         period: str = "1d",
     ) -> None:
+        await self._refresh_stock_bundle_compat(
+            stock, now, market_open=market_open, period=period, label="PSY"
+        )
+        return
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("PSY 刷新时间必须包含时区")
         if period not in SUPPORTED_INDICATOR_PERIODS:
@@ -394,6 +647,10 @@ class IndicatorService:
         market_open: bool,
         period: str = "1d",
     ) -> None:
+        await self._refresh_stock_bundle_compat(
+            stock, now, market_open=market_open, period=period, label="DMI"
+        )
+        return
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("DMI 刷新时间必须包含时区")
         if period not in SUPPORTED_INDICATOR_PERIODS:
@@ -433,14 +690,8 @@ class IndicatorService:
         market_open: bool,
         period: str = "1d",
     ) -> None:
-        await self._refresh_stock_band(
-            stock,
-            now,
-            market_open=market_open,
-            period=period,
-            calculate=calculate_boll_series,
-            repository_upsert=self.repository.upsert_boll,
-            label="BOLL",
+        await self._refresh_stock_bundle_compat(
+            stock, now, market_open=market_open, period=period, label="BOLL"
         )
 
     async def refresh_stock_bbiboll(
@@ -451,15 +702,53 @@ class IndicatorService:
         market_open: bool,
         period: str = "1d",
     ) -> None:
-        await self._refresh_stock_band(
-            stock,
-            now,
-            market_open=market_open,
-            period=period,
-            calculate=calculate_bbiboll_series,
-            repository_upsert=self.repository.upsert_bbiboll,
-            label="BBIBOLL",
+        await self._refresh_stock_bundle_compat(
+            stock, now, market_open=market_open, period=period, label="BBIBOLL"
         )
+
+    async def _refresh_stock_bundle_compat(
+        self,
+        stock: Stock | StockQuoteRow,
+        now: datetime,
+        *,
+        market_open: bool,
+        period: str,
+        label: str,
+    ) -> None:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError(f"{label} 刷新时间必须包含时区")
+        if period not in SUPPORTED_INDICATOR_PERIODS:
+            raise ValueError(f"不支持的 {label} 周期：{period}")
+        key = BarSeriesKey(
+            stock.market,
+            stock.code,
+            period,
+            "none" if period == "1m" else "qfq",
+        )
+        bar_state = await _run_repository_call(
+            self.repository.get_bar_series_state, key
+        )
+        if bar_state is None:
+            return
+        indicator_state = await _run_repository_call(
+            self.repository.get_indicator_bundle_state, key
+        )
+        if (
+            indicator_state is not None
+            and indicator_state.source_bar_version == bar_state.bar_version
+            and indicator_state.refresh_status is RefreshStatus.FRESH
+        ):
+            return
+        token = _MARKET_OPEN_OVERRIDE.set(market_open)
+        try:
+            await self.refresh_bundle(
+                stock,
+                now,
+                key,
+                source_bar_version=bar_state.bar_version,
+            )
+        finally:
+            _MARKET_OPEN_OVERRIDE.reset(token)
 
     async def _refresh_stock_band(
         self,
@@ -504,34 +793,34 @@ class IndicatorService:
         await _run_repository_call(repository_upsert, calculation)
 
     async def refresh_market_macd(self, now: datetime, *, market_open: bool) -> None:
-        stocks = await _run_repository_call(self.repository.list_all_stocks)
-        for stock in stocks:
-            try:
-                await self.refresh_stock_macd(
-                    stock, now, market_open=market_open, period="1d"
-                )
-            except Exception:
-                logger.exception("刷新 MACD 指标失败：%s.%s", stock.market.value, stock.code)
+        await self.refresh_market_indicators(now, market_open=market_open)
 
     async def refresh_market_indicators(self, now: datetime, *, market_open: bool) -> None:
         stocks = await _run_repository_call(self.repository.list_all_stocks)
         for stock in stocks:
-            for indicator_name, refresh in (
-                ("MACD", self.refresh_stock_macd),
-                ("KDJ", self.refresh_stock_kdj),
-                ("PSY", self.refresh_stock_psy),
-                ("BOLL", self.refresh_stock_boll),
-                ("BBIBOLL", self.refresh_stock_bbiboll),
-            ):
+            key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+            bar_state = await _run_repository_call(
+                self.repository.get_bar_series_state, key
+            )
+            if bar_state is None:
+                continue
+            try:
+                token = _MARKET_OPEN_OVERRIDE.set(market_open)
                 try:
-                    await refresh(stock, now, market_open=market_open, period="1d")
-                except Exception:
-                    logger.exception(
-                        "刷新 %s 指标失败：%s.%s",
-                        indicator_name,
-                        stock.market.value,
-                        stock.code,
+                    await self.refresh_bundle(
+                        stock,
+                        now,
+                        key,
+                        source_bar_version=bar_state.bar_version,
                     )
+                finally:
+                    _MARKET_OPEN_OVERRIDE.reset(token)
+            except Exception:
+                logger.exception(
+                    "刷新指标集合失败：%s.%s",
+                    stock.market.value,
+                    stock.code,
+                )
 
     async def _latest_quote(self, stock: Stock | StockQuoteRow) -> StockQuoteRow | None:
         latest = await _run_repository_call(

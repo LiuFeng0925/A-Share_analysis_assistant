@@ -1,7 +1,11 @@
+import asyncio
+import threading
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
+from a_share_radar.domain.cache_state import BarSeriesKey, RefreshPriority, RefreshStatus
 from a_share_radar.domain.indicators import BandQuality, KdjQuality, KdjSignal, MacdQuality
 from a_share_radar.domain.models import Bar, Market, QualityStatus, QuoteSnapshot, Stock
 from a_share_radar.services.indicator_service import (
@@ -9,6 +13,7 @@ from a_share_radar.services.indicator_service import (
     MACD_DIVERGENCE_ALGORITHM_VERSION,
     IndicatorService,
 )
+from a_share_radar.services.refresh_coordinator import RefreshCoordinator
 from a_share_radar.storage.repository import BarIngestionAudit
 
 TZ = ZoneInfo("Asia/Shanghai")
@@ -143,6 +148,342 @@ class RecordingBarService:
         return self.audit
 
 
+async def test_get_cached_bundle_never_fetches_bars_or_recalculates(
+    repository, monkeypatch
+):
+    key = BarSeriesKey(Market.SH, "600519", "30m", "qfq")
+    bar_service = AsyncMock()
+    service = IndicatorService(repository, bar_service)
+    calculate = Mock(side_effect=AssertionError("读取路径不应计算"))
+    monkeypatch.setattr(service, "_calculate_bundle", calculate, raising=False)
+
+    bundle = await service.get_cached_bundle(key)
+
+    assert bundle is None
+    bar_service.get_bars.assert_not_awaited()
+    calculate.assert_not_called()
+
+
+async def test_same_bar_version_submits_one_indicator_bundle_task(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 10, 0, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    key = BarSeriesKey(stock.market, stock.code, "30m", "qfq")
+    coordinator = RefreshCoordinator(worker_count=1)
+    service = IndicatorService(repository, coordinator=coordinator)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[int] = []
+
+    async def refresh_once(*args, source_bar_version: int, **kwargs):
+        calls.append(source_bar_version)
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(service, "refresh_bundle", refresh_once, raising=False)
+    try:
+        first, second = await asyncio.gather(
+            service.request_bundle_refresh(
+                stock,
+                now,
+                key,
+                source_bar_version=7,
+                priority=RefreshPriority.ACTIVE_DETAIL,
+            ),
+            service.request_bundle_refresh(
+                stock,
+                now,
+                key,
+                source_bar_version=7,
+                priority=RefreshPriority.ACTIVE_DETAIL,
+            ),
+        )
+        await started.wait()
+
+        assert sorted((first, second)) == [False, True]
+        assert calls == [7]
+    finally:
+        release.set()
+        await coordinator.join()
+        await coordinator.close()
+
+
+async def test_refresh_bundle_reads_bars_once_and_calculates_off_event_loop(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 15, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    bar_state = repository.get_bar_series_state(key)
+    assert bar_state is not None
+    service = IndicatorService(repository)
+    original_get_bars = repository.get_bars
+    get_bars_calls = 0
+    event_loop_thread = threading.get_ident()
+    calculation_threads: list[int] = []
+
+    def recording_get_bars(*args, **kwargs):
+        nonlocal get_bars_calls
+        get_bars_calls += 1
+        return original_get_bars(*args, **kwargs)
+
+    original_calculate = service._calculate_bundle if hasattr(service, "_calculate_bundle") else None
+
+    def recording_calculate(*args, **kwargs):
+        calculation_threads.append(threading.get_ident())
+        assert original_calculate is not None
+        return original_calculate(*args, **kwargs)
+
+    monkeypatch.setattr(repository, "get_bars", recording_get_bars)
+    monkeypatch.setattr(service, "_calculate_bundle", recording_calculate, raising=False)
+
+    bundle = await service.refresh_bundle(
+        stock,
+        now,
+        key,
+        source_bar_version=bar_state.bar_version,
+    )
+
+    assert get_bars_calls == 1
+    assert calculation_threads and calculation_threads[0] != event_loop_thread
+    assert all(
+        calculation is not None
+        for calculation in (
+            bundle.macd,
+            bundle.kdj,
+            bundle.boll,
+            bundle.bbiboll,
+            bundle.psy,
+            bundle.dmi,
+        )
+    )
+    assert bundle.state.source_bar_version == bar_state.bar_version
+    assert bundle.state.refresh_status is RefreshStatus.FRESH
+
+
+async def test_refreshing_bundle_keeps_previous_calculations_readable(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 14, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    service = IndicatorService(repository)
+    first = await service.refresh_bundle(stock, now, key, source_bar_version=1)
+    changed = replace(
+        bars[-1],
+        close_price=bars[-1].close_price + 5,
+        high_price=bars[-1].high_price + 5,
+        acquired_at=now + timedelta(minutes=1),
+    )
+    repository.upsert_bars([changed])
+    started = threading.Event()
+    release = threading.Event()
+    original_calculate = service._calculate_bundle
+
+    def blocked_calculate(*args, **kwargs):
+        started.set()
+        assert release.wait(timeout=5)
+        return original_calculate(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_calculate_bundle", blocked_calculate)
+    task = asyncio.create_task(
+        service.refresh_bundle(
+            stock,
+            now + timedelta(minutes=1),
+            key,
+            source_bar_version=2,
+        )
+    )
+    assert await asyncio.to_thread(started.wait, 5)
+
+    cached_during_refresh = await service.get_cached_bundle(key)
+
+    assert cached_during_refresh is not None
+    assert cached_during_refresh.macd == first.macd
+    assert cached_during_refresh.state.source_bar_version == 1
+    assert cached_during_refresh.state.refresh_status is RefreshStatus.REFRESHING
+    release.set()
+    refreshed = await task
+    assert refreshed.state.source_bar_version == 2
+    assert refreshed.state.refresh_status is RefreshStatus.FRESH
+
+
+async def test_one_indicator_failure_preserves_previous_item_and_commits_other_five(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 14, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    service = IndicatorService(repository)
+    first = await service.refresh_bundle(stock, now, key, source_bar_version=1)
+    changed = replace(
+        bars[-1],
+        close_price=bars[-1].close_price + 5,
+        high_price=bars[-1].high_price + 5,
+        acquired_at=now + timedelta(minutes=1),
+    )
+    repository.upsert_bars([changed])
+
+    def fail_kdj(*args, **kwargs):
+        raise RuntimeError("KDJ 故障")
+
+    monkeypatch.setattr(
+        "a_share_radar.services.indicator_service.calculate_kdj_series",
+        fail_kdj,
+    )
+    partial = await service.refresh_bundle(
+        stock,
+        now + timedelta(minutes=1),
+        key,
+        source_bar_version=2,
+    )
+
+    assert partial.state.refresh_status is RefreshStatus.FAILED
+    assert partial.state.source_bar_version == 1
+    assert partial.kdj == first.kdj
+    assert partial.macd != first.macd
+    assert all(
+        calculation is not None
+        for calculation in (
+            partial.macd,
+            partial.boll,
+            partial.bbiboll,
+            partial.psy,
+            partial.dmi,
+        )
+    )
+
+
+async def test_new_bar_version_arriving_during_task_is_recalculated_after_old_work(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 14, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    coordinator = RefreshCoordinator(worker_count=1)
+    service = IndicatorService(repository, coordinator=coordinator)
+    started = threading.Event()
+    release = threading.Event()
+    original_calculate = service._calculate_bundle
+    calculation_count = 0
+
+    def block_first_calculation(*args, **kwargs):
+        nonlocal calculation_count
+        calculation_count += 1
+        if calculation_count == 1:
+            started.set()
+            assert release.wait(timeout=5)
+        return original_calculate(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_calculate_bundle", block_first_calculation)
+    try:
+        assert await service.request_bundle_refresh(
+            stock, now, key, source_bar_version=1
+        )
+        assert await asyncio.to_thread(started.wait, 5)
+        changed = replace(
+            bars[-1],
+            close_price=bars[-1].close_price + 5,
+            high_price=bars[-1].high_price + 5,
+            acquired_at=now + timedelta(minutes=1),
+        )
+        repository.upsert_bars([changed])
+        assert not await service.request_bundle_refresh(
+            stock,
+            now + timedelta(minutes=1),
+            key,
+            source_bar_version=2,
+        )
+        release.set()
+        await coordinator.join()
+
+        latest = await service.get_cached_bundle(key)
+        assert latest is not None
+        assert latest.state.source_bar_version == 2
+        assert latest.state.refresh_status is RefreshStatus.FRESH
+        assert latest.state.indicator_version == 1
+        assert calculation_count == 2
+    finally:
+        release.set()
+        await coordinator.close()
+
+
+async def test_bar_version_change_between_service_check_and_commit_never_writes_old_bundle(
+    repository, monkeypatch
+):
+    now = datetime(2026, 8, 11, 14, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    bars = [daily_bar(index, 10.0 + index * 0.02) for index in range(80)]
+    repository.upsert_stocks([stock])
+    repository.replace_trading_days({bar.bar_time.date() for bar in bars})
+    repository.upsert_bars(bars)
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    coordinator = RefreshCoordinator(worker_count=1)
+    service = IndicatorService(repository, coordinator=coordinator)
+    first = await service.refresh_bundle(stock, now, key, source_bar_version=1)
+    version_two_bar = replace(
+        bars[-1],
+        close_price=bars[-1].close_price + 3,
+        high_price=bars[-1].high_price + 3,
+        acquired_at=now + timedelta(minutes=1),
+    )
+    repository.upsert_bars([version_two_bar])
+    original_commit = repository.commit_indicator_bundle
+    inserted_version_three = False
+
+    def commit_after_new_bar(*args, **kwargs):
+        nonlocal inserted_version_three
+        if not inserted_version_three:
+            inserted_version_three = True
+            repository.upsert_bars(
+                [
+                    replace(
+                        version_two_bar,
+                        close_price=version_two_bar.close_price + 2,
+                        high_price=version_two_bar.high_price + 2,
+                        acquired_at=now + timedelta(minutes=2),
+                    )
+                ]
+            )
+        return original_commit(*args, **kwargs)
+
+    monkeypatch.setattr(repository, "commit_indicator_bundle", commit_after_new_bar)
+    try:
+        stale_result = await service.refresh_bundle(
+            stock,
+            now + timedelta(minutes=1),
+            key,
+            source_bar_version=2,
+        )
+        await coordinator.join()
+        latest = await service.get_cached_bundle(key)
+
+        assert stale_result.state.source_bar_version == 1
+        assert latest is not None
+        assert latest.state.source_bar_version == 3
+        assert latest.state.indicator_version == first.state.indicator_version
+        assert latest.state.refresh_status is RefreshStatus.FRESH
+    finally:
+        await coordinator.close()
+
+
 async def test_indicator_service_refreshes_stock_macd_from_daily_bars_and_latest_quote(repository):
     now = datetime(2026, 7, 11, 10, 30, tzinfo=TZ)
     repository.upsert_stocks([Stock("600519", Market.SH, "贵州茅台")])
@@ -197,16 +538,20 @@ async def test_indicator_service_refreshes_stock_macd_for_requested_period(repos
     assert calculation.summary.quality == "partial"
 
 
-async def test_indicator_service_get_stock_macd_fetches_period_bars_before_calculating(
+async def test_indicator_service_get_stock_macd_only_reads_cached_calculation(
     repository,
 ):
     now = datetime(2026, 7, 11, 11, 30, tzinfo=TZ)
     repository.upsert_stocks([Stock("600519", Market.SH, "贵州茅台")])
     repository.replace_trading_days({now.date()})
     bars = [five_minute_bar(index, 10.0 + index * 0.02) for index in range(40)]
+    repository.upsert_bars(bars)
     stock = repository.get_stock(Market.SH, "600519")
     assert stock is not None
     bar_service = RecordingBarService(repository, bars)
+    await IndicatorService(repository).refresh_stock_macd(
+        stock, now, market_open=True, period="5m"
+    )
 
     calculation = await IndicatorService(repository, bar_service).get_stock_macd(
         stock,
@@ -215,14 +560,14 @@ async def test_indicator_service_get_stock_macd_fetches_period_bars_before_calcu
         period="5m",
     )
 
-    assert bar_service.calls == [(Market.SH, "600519", "5m", "60d", "qfq")]
+    assert bar_service.calls == []
     assert calculation is not None
     assert calculation.summary.period == "5m"
     assert calculation.summary.quality is not MacdQuality.INSUFFICIENT
     assert calculation.summary.market_time == bars[-1].bar_time
 
 
-async def test_indicator_service_get_stock_macd_refreshes_stale_cached_minute_result(
+async def test_indicator_service_get_stock_macd_keeps_stale_cached_minute_result(
     repository,
 ):
     first_now = datetime(2026, 7, 11, 11, 30, tzinfo=TZ)
@@ -251,11 +596,11 @@ async def test_indicator_service_get_stock_macd_refreshes_stale_cached_minute_re
     )
 
     assert calculation is not None
-    assert calculation.summary.calculated_at == second_now
-    assert calculation.summary.market_time == refreshed_tail.bar_time
+    assert calculation.summary.calculated_at == first_now
+    assert calculation.summary.market_time == bars[-1].bar_time
 
 
-async def test_indicator_service_get_stock_macd_refreshes_daily_when_intraday_quote_updates(
+async def test_indicator_service_get_stock_macd_does_not_recalculate_for_new_quote(
     repository,
 ):
     first_now = datetime(2026, 7, 11, 10, 30, tzinfo=TZ)
@@ -276,7 +621,9 @@ async def test_indicator_service_get_stock_macd_refreshes_daily_when_intraday_qu
     assert stock is not None
     service = IndicatorService(repository)
 
-    await service.get_stock_macd(stock, first_now, market_open=True, period="1d")
+    await service.refresh_stock_macd(
+        stock, first_now, market_open=True, period="1d"
+    )
     repository.commit_snapshot_success(
         [quote_snapshot(first_now + timedelta(minutes=1), 12.5)],
         started_at=first_now + timedelta(minutes=1),
@@ -294,7 +641,7 @@ async def test_indicator_service_get_stock_macd_refreshes_daily_when_intraday_qu
     )
 
     assert calculation is not None
-    assert calculation.summary.calculated_at == second_now
+    assert calculation.summary.calculated_at == first_now
 
 
 async def test_indicator_service_refreshes_requested_period_kdj(repository):
@@ -309,9 +656,13 @@ async def test_indicator_service_refreshes_requested_period_kdj(repository):
         is_complete=False,
         quality_status=QualityStatus.PARTIAL,
     )
+    repository.upsert_bars(bars)
     stock = repository.get_stock(Market.SH, "600519")
     assert stock is not None
     bar_service = RecordingBarService(repository, bars)
+    await IndicatorService(repository).refresh_stock_kdj(
+        stock, now, market_open=True, period="5m"
+    )
 
     calculation = await IndicatorService(repository, bar_service).get_stock_kdj(
         stock,
@@ -320,22 +671,29 @@ async def test_indicator_service_refreshes_requested_period_kdj(repository):
         period="5m",
     )
 
-    assert bar_service.calls == [(Market.SH, "600519", "5m", "60d", "qfq")]
+    assert bar_service.calls == []
     assert calculation is not None
     assert calculation.summary.period == "5m"
     assert calculation.summary.quality is KdjQuality.PARTIAL
     assert calculation.summary.market_time == bars[-1].bar_time
 
 
-async def test_indicator_service_按需准备同一周期K线并刷新两类布林指标(repository):
+async def test_indicator_service_两类布林指标读取均不补K线(repository):
     now = datetime(2026, 7, 11, 15, 0, tzinfo=TZ)
     repository.upsert_stocks([Stock("600519", Market.SH, "贵州茅台")])
     repository.replace_trading_days({now.date()})
     bars = [five_minute_bar(index, 10.0 + index * 0.02) for index in range(180)]
+    repository.upsert_bars(bars)
     stock = repository.get_stock(Market.SH, "600519")
     assert stock is not None
     bar_service = RecordingBarService(repository, bars)
     service = IndicatorService(repository, bar_service)
+    await IndicatorService(repository).refresh_stock_boll(
+        stock, now, market_open=True, period="5m"
+    )
+    await IndicatorService(repository).refresh_stock_bbiboll(
+        stock, now, market_open=True, period="5m"
+    )
 
     boll = await service.get_stock_boll(stock, now, market_open=True, period="5m")
     bbiboll = await service.get_stock_bbiboll(stock, now, market_open=True, period="5m")
@@ -345,10 +703,7 @@ async def test_indicator_service_按需准备同一周期K线并刷新两类布�
     assert boll.summary.quality is not BandQuality.INSUFFICIENT
     assert bbiboll.summary.quality is not BandQuality.INSUFFICIENT
     assert boll.summary.period == bbiboll.summary.period == "5m"
-    assert bar_service.calls == [
-        (Market.SH, "600519", "5m", "60d", "qfq"),
-        (Market.SH, "600519", "5m", "60d", "qfq"),
-    ]
+    assert bar_service.calls == []
 
 
 async def test_indicator_service_refreshes_daily_kdj_from_latest_quote(repository):
@@ -378,23 +733,24 @@ async def test_indicator_service_refreshes_daily_kdj_from_latest_quote(repositor
     assert calculation.summary.recent_signal_label == "盘中金叉"
 
 
-async def test_indicator_service_recalculates_kdj_after_fetching_new_30m_bar(repository):
+async def test_indicator_service_get_kdj_does_not_fetch_new_30m_bar(repository):
     first_now = datetime(2026, 7, 10, 10, 35, tzinfo=TZ)
     second_now = datetime(2026, 7, 10, 11, 5, tzinfo=TZ)
     repository.upsert_stocks([Stock("600519", Market.SH, "贵州茅台")])
     repository.replace_trading_days({date(2026, 7, 9), first_now.date()})
     bars = [thirty_minute_bar(index, 10.0 + index * 0.02) for index in range(10)]
+    repository.upsert_bars(bars)
     stock = repository.get_stock(Market.SH, "600519")
     assert stock is not None
     bar_service = RecordingBarService(repository, bars)
     service = IndicatorService(repository, bar_service)
-
-    first = await service.get_stock_kdj(
+    await IndicatorService(repository).refresh_stock_kdj(
         stock,
         first_now,
         market_open=True,
         period="30m",
     )
+    first = repository.get_kdj(Market.SH, "600519", "30m")
     assert first is not None
 
     next_bar = replace(
@@ -411,25 +767,11 @@ async def test_indicator_service_recalculates_kdj_after_fetching_new_30m_bar(rep
     )
 
     assert refreshed is not None
-    assert refreshed.summary.calculated_at == second_now
-    assert refreshed.summary.market_time == next_bar.bar_time
-    assert len(refreshed.points) == len(first.points) + 1
-    assert (
-        refreshed.summary.k_value,
-        refreshed.summary.d_value,
-        refreshed.summary.j_value,
-    ) != (
-        first.summary.k_value,
-        first.summary.d_value,
-        first.summary.j_value,
-    )
-    assert bar_service.calls == [
-        (Market.SH, "600519", "30m", "60d", "qfq"),
-        (Market.SH, "600519", "30m", "60d", "qfq"),
-    ]
+    assert refreshed == first
+    assert bar_service.calls == []
 
 
-async def test_indicator_service_recalculates_bbiboll_after_older_bars_are_backfilled(
+async def test_indicator_service_get_bbiboll_keeps_cached_result_after_bar_backfill(
     repository,
 ):
     first_now = datetime(2026, 8, 8, 16, 0, tzinfo=TZ)
@@ -480,11 +822,11 @@ async def test_indicator_service_recalculates_bbiboll_after_older_bars_are_backf
     )
 
     assert refreshed is not None
-    assert refreshed.summary.calculated_at == second_now
-    assert len(refreshed.points) == 128
+    assert refreshed.summary.calculated_at == first_now
+    assert len(refreshed.points) == 28
 
 
-async def test_indicator_service_marks_cached_kdj_error_when_bar_refresh_fails(repository):
+async def test_indicator_service_get_kdj_does_not_read_bar_refresh_audit(repository):
     first_now = datetime(2026, 7, 11, 11, 30, tzinfo=TZ)
     retry_now = datetime(2026, 7, 11, 11, 35, tzinfo=TZ)
     repository.upsert_stocks([Stock("600519", Market.SH, "贵州茅台")])
@@ -510,43 +852,42 @@ async def test_indicator_service_marks_cached_kdj_error_when_bar_refresh_fails(r
         status="failed",
     )
 
+    bar_service = RecordingBarService(repository, bars, audit)
     result = await IndicatorService(
         repository,
-        RecordingBarService(repository, bars, audit),
+        bar_service,
     ).get_stock_kdj(stock, retry_now, market_open=True, period="5m")
 
     assert result is not None
-    assert result.summary.quality is KdjQuality.ERROR
+    assert result.summary.quality is KdjQuality.OK
     assert result.summary.calculated_at == first_now
+    assert bar_service.calls == []
     stored = repository.get_kdj(Market.SH, "600519", "5m")
     assert stored is not None
     assert stored.summary.quality is KdjQuality.OK
 
 
-async def test_market_indicator_refresh_isolates_macd_and_kdj_failures(
+async def test_market_indicator_refresh_calculates_one_bundle_per_stock(
     repository, monkeypatch
 ):
     now = datetime(2026, 7, 11, 15, 30, tzinfo=TZ)
-    repository.upsert_stocks([Stock("600519", Market.SH, "贵州茅台")])
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    repository.upsert_stocks([stock])
+    repository.upsert_bars([daily_bar(index, 10.0) for index in range(40)])
     service = IndicatorService(repository)
-    calls: list[str] = []
+    calls: list[tuple[str, int]] = []
 
-    async def fail_macd(*args, **kwargs):
-        calls.append("macd")
-        raise RuntimeError("MACD 失败")
+    async def record_bundle(stock, now, key, source_bar_version):
+        calls.append((stock.code, source_bar_version))
 
-    async def succeed_kdj(*args, **kwargs):
-        calls.append("kdj")
-
-    monkeypatch.setattr(service, "refresh_stock_macd", fail_macd)
-    monkeypatch.setattr(service, "refresh_stock_kdj", succeed_kdj)
+    monkeypatch.setattr(service, "refresh_bundle", record_bundle)
 
     await service.refresh_market_indicators(now, market_open=False)
 
-    assert calls == ["macd", "kdj"]
+    assert calls == [("600519", 1)]
 
 
-async def test_indicator_service_get_stock_macd_refreshes_daily_when_divergence_algorithm_updates(
+async def test_indicator_service_get_stock_macd_does_not_refresh_for_algorithm_version(
     repository,
 ):
     first_now = MACD_DIVERGENCE_ALGORITHM_VERSION - timedelta(minutes=1)
@@ -572,10 +913,10 @@ async def test_indicator_service_get_stock_macd_refreshes_daily_when_divergence_
     )
 
     assert calculation is not None
-    assert calculation.summary.calculated_at == second_now
+    assert calculation.summary.calculated_at == first_now
 
 
-async def test_indicator_service_get_stock_dmi_refreshes_when_algorithm_updates(
+async def test_indicator_service_get_stock_dmi_does_not_refresh_for_algorithm_version(
     repository,
 ):
     first_now = DMI_ALGORITHM_VERSION - timedelta(minutes=1)
@@ -601,4 +942,4 @@ async def test_indicator_service_get_stock_dmi_refreshes_when_algorithm_updates(
     )
 
     assert calculation is not None
-    assert calculation.summary.calculated_at == second_now
+    assert calculation.summary.calculated_at == first_now

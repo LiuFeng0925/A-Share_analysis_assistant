@@ -1,5 +1,5 @@
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -173,6 +173,15 @@ class BarIngestionAudit:
     status: str
 
 
+class StaleBarVersionError(RuntimeError):
+    def __init__(self, expected_version: int, current_version: int | None) -> None:
+        self.expected_version = expected_version
+        self.current_version = current_version
+        super().__init__(
+            f"K 线版本已变更：期望 {expected_version}，当前 {current_version}"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _PreparedBar:
     bar_time: datetime
@@ -180,6 +189,28 @@ class _PreparedBar:
     content_values: tuple[object, ...]
     write_values: tuple[object, ...]
     acquisition_update_values: tuple[object, ...]
+
+
+def _indicator_business_content(value: object) -> object:
+    if value is None:
+        return None
+    if is_dataclass(value) and not isinstance(value, type):
+        return tuple(
+            (field.name, _indicator_business_content(getattr(value, field.name)))
+            for field in fields(value)
+            if field.name != "calculated_at"
+        )
+    if isinstance(value, (tuple, list)):
+        return tuple(_indicator_business_content(item) for item in value)
+    if isinstance(value, dict):
+        return tuple(
+            sorted(
+                (key, _indicator_business_content(item))
+                for key, item in value.items()
+                if key != "calculated_at"
+            )
+        )
+    return value
 
 
 SORT_COLUMNS = {
@@ -1061,6 +1092,147 @@ class MarketRepository:
         del source_bar_version
         return self._set_indicator_refresh_status(key, RefreshStatus.FAILED, message)
 
+    def commit_indicator_bundle(
+        self,
+        key: BarSeriesKey,
+        *,
+        source_bar_version: int,
+        calculated_at: datetime,
+        macd: MacdCalculation | None,
+        kdj: KdjCalculation | None,
+        boll: BollCalculation | None,
+        bbiboll: BbiBollCalculation | None,
+        psy: PsyCalculation | None,
+        dmi: DmiCalculation | None,
+    ) -> IndicatorBundleState:
+        calculations = {
+            "macd": macd,
+            "kdj": kdj,
+            "boll": boll,
+            "bbiboll": bbiboll,
+            "psy": psy,
+            "dmi": dmi,
+        }
+        successful = {
+            name: calculation
+            for name, calculation in calculations.items()
+            if calculation is not None
+        }
+        for calculation in successful.values():
+            summary = calculation.summary
+            if (summary.market, summary.code, summary.period) != (
+                key.market,
+                key.code,
+                key.period,
+            ):
+                raise ValueError("指标计算结果与 K 线序列键不一致")
+
+        successful_content = {
+            name: _indicator_business_content(calculation)
+            for name, calculation in successful.items()
+        }
+        all_succeeded = len(successful) == len(calculations)
+
+        with self.database.lock:
+            connection = self.database.connection
+            previous_calculations = {
+                "macd": self.get_macd(key.market, key.code, key.period),
+                "kdj": self.get_kdj(key.market, key.code, key.period),
+                "boll": self.get_boll(key.market, key.code, key.period),
+                "bbiboll": self.get_bbiboll(key.market, key.code, key.period),
+                "psy": self.get_psy(key.market, key.code, key.period),
+                "dmi": self.get_dmi(key.market, key.code, key.period),
+            }
+            content_changed = any(
+                successful_content[name]
+                != _indicator_business_content(previous_calculations[name])
+                for name in successful
+            )
+            connection.execute("BEGIN TRANSACTION")
+            self._indicator_bundle_transaction_active = True
+            try:
+                current_bar_state = self._load_bar_series_state(connection, key)
+                if (
+                    current_bar_state is None
+                    or current_bar_state.bar_version != source_bar_version
+                ):
+                    raise StaleBarVersionError(
+                        source_bar_version,
+                        (
+                            current_bar_state.bar_version
+                            if current_bar_state is not None
+                            else None
+                        ),
+                    )
+                for name, calculation in successful.items():
+                    getattr(self, f"upsert_{name}")(calculation)
+                previous_state = self._load_indicator_bundle_state(connection, key)
+                indicator_version = (
+                    previous_state.indicator_version if previous_state is not None else 0
+                ) + bool(content_changed)
+                complete_source_version = (
+                    source_bar_version
+                    if all_succeeded
+                    else (
+                        previous_state.source_bar_version
+                        if previous_state is not None
+                        else 0
+                    )
+                )
+                complete_calculated_at = (
+                    calculated_at
+                    if all_succeeded
+                    else (
+                        previous_state.calculated_at
+                        if previous_state is not None
+                        else None
+                    )
+                )
+                failed_names = [
+                    name.upper()
+                    for name, calculation in calculations.items()
+                    if calculation is None
+                ]
+                refresh_status = (
+                    RefreshStatus.FRESH if all_succeeded else RefreshStatus.FAILED
+                )
+                last_error = (
+                    None
+                    if all_succeeded
+                    else f"指标计算失败：{', '.join(failed_names)}"
+                )
+                connection.execute(
+                    """
+                    INSERT INTO indicator_bundle_state (
+                      market, code, period, adjustment, indicator_version,
+                      source_bar_version, calculated_at, refresh_status, last_error
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (market, code, period, adjustment) DO UPDATE SET
+                      indicator_version = EXCLUDED.indicator_version,
+                      source_bar_version = EXCLUDED.source_bar_version,
+                      calculated_at = EXCLUDED.calculated_at,
+                      refresh_status = EXCLUDED.refresh_status,
+                      last_error = EXCLUDED.last_error
+                    """,
+                    (
+                        *self._key_values(key),
+                        indicator_version,
+                        complete_source_version,
+                        complete_calculated_at,
+                        refresh_status.value,
+                        last_error,
+                    ),
+                )
+                state = self._load_indicator_bundle_state(connection, key)
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+            finally:
+                self._indicator_bundle_transaction_active = False
+        assert state is not None
+        return state
+
     def _set_indicator_refresh_status(
         self, key: BarSeriesKey, status: RefreshStatus, message: str | None
     ) -> IndicatorBundleState:
@@ -1775,7 +1947,11 @@ class MarketRepository:
         ]
         with self.database.lock:
             connection = self.database.connection
-            connection.execute("BEGIN TRANSACTION")
+            owns_transaction = not getattr(
+                self, "_indicator_bundle_transaction_active", False
+            )
+            if owns_transaction:
+                connection.execute("BEGIN TRANSACTION")
             try:
                 connection.execute(
                     """
@@ -1844,9 +2020,11 @@ class MarketRepository:
                         """,
                         divergence_rows,
                     )
-                connection.execute("COMMIT")
+                if owns_transaction:
+                    connection.execute("COMMIT")
             except Exception:
-                connection.execute("ROLLBACK")
+                if owns_transaction:
+                    connection.execute("ROLLBACK")
                 raise
 
     def get_macd(self, market: Market, code: str, period: str = "1d") -> MacdCalculation | None:
@@ -2003,7 +2181,11 @@ class MarketRepository:
         ]
         with self.database.lock:
             connection = self.database.connection
-            connection.execute("BEGIN TRANSACTION")
+            owns_transaction = not getattr(
+                self, "_indicator_bundle_transaction_active", False
+            )
+            if owns_transaction:
+                connection.execute("BEGIN TRANSACTION")
             try:
                 connection.execute(
                     """
@@ -2052,9 +2234,11 @@ class MarketRepository:
                         """,
                         point_rows,
                     )
-                connection.execute("COMMIT")
+                if owns_transaction:
+                    connection.execute("COMMIT")
             except Exception:
-                connection.execute("ROLLBACK")
+                if owns_transaction:
+                    connection.execute("ROLLBACK")
                 raise
 
     def get_kdj(self, market: Market, code: str, period: str = "1d") -> KdjCalculation | None:
@@ -2147,7 +2331,11 @@ class MarketRepository:
         ]
         with self.database.lock:
             connection = self.database.connection
-            connection.execute("BEGIN TRANSACTION")
+            owns_transaction = not getattr(
+                self, "_indicator_bundle_transaction_active", False
+            )
+            if owns_transaction:
+                connection.execute("BEGIN TRANSACTION")
             try:
                 connection.execute(
                     """
@@ -2193,9 +2381,11 @@ class MarketRepository:
                         """,
                         point_rows,
                     )
-                connection.execute("COMMIT")
+                if owns_transaction:
+                    connection.execute("COMMIT")
             except Exception:
-                connection.execute("ROLLBACK")
+                if owns_transaction:
+                    connection.execute("ROLLBACK")
                 raise
 
     def get_psy(self, market: Market, code: str, period: str = "1d") -> PsyCalculation | None:
@@ -2283,7 +2473,11 @@ class MarketRepository:
         ]
         with self.database.lock:
             connection = self.database.connection
-            connection.execute("BEGIN TRANSACTION")
+            owns_transaction = not getattr(
+                self, "_indicator_bundle_transaction_active", False
+            )
+            if owns_transaction:
+                connection.execute("BEGIN TRANSACTION")
             try:
                 connection.execute(
                     """
@@ -2324,9 +2518,11 @@ class MarketRepository:
                         """,
                         point_rows,
                     )
-                connection.execute("COMMIT")
+                if owns_transaction:
+                    connection.execute("COMMIT")
             except Exception:
-                connection.execute("ROLLBACK")
+                if owns_transaction:
+                    connection.execute("ROLLBACK")
                 raise
 
     def get_dmi(self, market: Market, code: str, period: str = "1d") -> DmiCalculation | None:
@@ -2424,7 +2620,11 @@ class MarketRepository:
         ]
         with self.database.lock:
             connection = self.database.connection
-            connection.execute("BEGIN TRANSACTION")
+            owns_transaction = not getattr(
+                self, "_indicator_bundle_transaction_active", False
+            )
+            if owns_transaction:
+                connection.execute("BEGIN TRANSACTION")
             try:
                 connection.execute(
                     """
@@ -2482,9 +2682,11 @@ class MarketRepository:
                         """,
                         tag_rows,
                     )
-                connection.execute("COMMIT")
+                if owns_transaction:
+                    connection.execute("COMMIT")
             except Exception:
-                connection.execute("ROLLBACK")
+                if owns_transaction:
+                    connection.execute("ROLLBACK")
                 raise
 
     def get_boll(
@@ -2619,7 +2821,11 @@ class MarketRepository:
         ]
         with self.database.lock:
             connection = self.database.connection
-            connection.execute("BEGIN TRANSACTION")
+            owns_transaction = not getattr(
+                self, "_indicator_bundle_transaction_active", False
+            )
+            if owns_transaction:
+                connection.execute("BEGIN TRANSACTION")
             try:
                 connection.execute(
                     """
@@ -2680,9 +2886,11 @@ class MarketRepository:
                         """,
                         tag_rows,
                     )
-                connection.execute("COMMIT")
+                if owns_transaction:
+                    connection.execute("COMMIT")
             except Exception:
-                connection.execute("ROLLBACK")
+                if owns_transaction:
+                    connection.execute("ROLLBACK")
                 raise
 
     def get_bbiboll(
