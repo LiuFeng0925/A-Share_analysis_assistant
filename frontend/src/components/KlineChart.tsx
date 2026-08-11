@@ -1301,7 +1301,10 @@ export function KlineChart({
     if (identityRef.current !== identity) {
       identityRef.current = identity;
       const savedViewport = viewportByIdentityRef.current.get(identity);
-      commitZoomWindow(savedViewport?.zoom ?? defaultZoom, savedViewport?.manual ?? false);
+      commitZoomWindow(
+        savedViewport?.manual ? savedViewport.zoom : defaultZoom,
+        savedViewport?.manual ?? false,
+      );
     } else if (!viewportStateRef.current.manual) {
       commitZoomWindow(defaultZoom, false);
     }

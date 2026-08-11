@@ -899,7 +899,7 @@ describe("KlineChart", () => {
     globalThis.ResizeObserver = previousResizeObserver;
   });
 
-  test("切换周期后再切回会恢复该周期自己的缩放视窗", () => {
+  test("切换周期后再切回会恢复该周期自己的手动缩放视窗", () => {
     const chart = {
       setOption: vi.fn(),
       dispatchAction: vi.fn(),
@@ -919,13 +919,39 @@ describe("KlineChart", () => {
     act(() => dataZoomHandler?.({ start: 18, end: 72 }));
 
     rerender(createElement(KlineChart, { series: thirtyMinute }));
-    rerender(createElement(KlineChart, { series: daily }));
+    rerender(createElement(KlineChart, { series: { ...daily, items: makeBars(121).items } }));
 
     const restoredOption = chart.setOption.mock.calls.at(-1)?.[0] as {
       dataZoom: Array<{ start: number; end: number }>;
     };
     expect(restoredOption.dataZoom[0]).toEqual(expect.objectContaining({ start: 18, end: 72 }));
     expect(chart.dispose).not.toHaveBeenCalled();
+  });
+
+  test("默认视窗切换周期后按当前柱数重算尾部 60 根", () => {
+    const chart = {
+      setOption: vi.fn(),
+      dispatchAction: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    vi.mocked(echarts.init).mockReturnValue(chart as never);
+    const daily = makeBars(120);
+    const thirtyMinute = { ...makeBars(120), period: "30m" as const };
+    const { rerender } = render(createElement(KlineChart, { series: daily }));
+
+    rerender(createElement(KlineChart, { series: thirtyMinute }));
+    rerender(createElement(KlineChart, {
+      series: { ...daily, items: makeBars(121).items },
+    }));
+
+    const restoredOption = chart.setOption.mock.calls.at(-1)?.[0] as {
+      dataZoom: Array<{ start: number; end: number }>;
+    };
+    expect(restoredOption.dataZoom[0].start).toBeCloseTo((61 / 121) * 100, 10);
+    expect(restoredOption.dataZoom[0].end).toBe(100);
   });
 
   test("同周期从不足 60 根补齐到 120 根时默认视窗重算到尾部 60 根", () => {
@@ -992,6 +1018,34 @@ describe("KlineChart", () => {
     };
     expect(refreshedOption.dataZoom[0].start).toBeCloseTo((61 / 121) * 100, 10);
     expect(refreshedOption.dataZoom[0].end).toBe(100);
+  });
+
+  test("setOption 同步触发 datazoom 时不会把默认视窗误标为手动", () => {
+    const chart = {
+      setOption: vi.fn(),
+      dispatchAction: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    let dataZoomHandler: ((event: { start: number; end: number }) => void) | undefined;
+    chart.on.mockImplementation((event, handler) => {
+      if (event === "datazoom") dataZoomHandler = handler;
+    });
+    chart.setOption.mockImplementation((option) => {
+      const dataZoom = option.dataZoom[0] as { start: number; end: number };
+      dataZoomHandler?.({ start: dataZoom.start, end: dataZoom.end });
+    });
+    vi.mocked(echarts.init).mockReturnValue(chart as never);
+    const { rerender } = render(createElement(KlineChart, { series: makeBars(59) }));
+
+    rerender(createElement(KlineChart, { series: makeBars(120) }));
+
+    const refreshedOption = chart.setOption.mock.calls.at(-1)?.[0] as {
+      dataZoom: Array<{ start: number; end: number }>;
+    };
+    expect(refreshedOption.dataZoom[0]).toEqual(expect.objectContaining({ start: 50, end: 100 }));
   });
 
   test("按钮派发缩放后仅在 ECharts 回发事件时更新可见区间", () => {

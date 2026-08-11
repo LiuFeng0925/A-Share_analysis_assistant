@@ -36,16 +36,17 @@
 7. 独立审查后补充三项 RED：旧周期缓存导致报价回退、预取点击未登记 active、同周期新增柱导致缩放语义错误；分别以共享最新报价、轻量增量激活，以及“默认态重算尾部 60 根、手动态保持既定窗口”修复并转绿。
 8. 正式审查补充 59→120、120→121 与手动缩放三组确定性用例：默认态按数据总量重算，用户触发 `datazoom` 后保存 `{ zoom, manual }`；图表 `setOption` 期间产生的事件不会误标为手动缩放。
 9. 将 OHLC 回退测试从等待静态容器改为同时等待开盘、最高、最低具体数值和图表完成，连续定向回归验证稳定性。
+10. 最终复审补充跨周期恢复用例：A 周期默认 120 根切到 B 后，A 增至 121 根再切回时按当前数据重算尾部 60 根；只有 `manual=true` 的 A 周期视窗才恢复保存值。另以同步触发 `datazoom` 的图表 mock 验证 `setOption` 不会误标手动态。
 
 ## 验证结果
 
-- 定向前端命令连续执行两次，均为 3 个测试文件、98 项通过：
+- 定向前端命令连续执行两次，均为 3 个测试文件、100 项通过：
   `env PATH='/Users/liufeng/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin:/Users/liufeng/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/usr/bin:/bin:/usr/sbin:/sbin' pnpm --dir frontend exec vitest run src/api/client.test.ts src/pages/StockDetailPage.test.tsx src/components/KlineChart.test.ts --reporter=dot`
-- 前端全量命令 `pnpm --dir frontend test`：10 个测试文件、137 项通过。
+- 前端全量命令 `pnpm --dir frontend test`：10 个测试文件、139 项通过。
 - 完整脚本：`./scripts/test.sh` 退出码 0。
   - 后端：548 项通过。
   - Ruff：全部检查通过。
-  - 前端：10 个测试文件、137 项通过。
+  - 前端：10 个测试文件、139 项通过。
   - TypeScript 检查与 Vite 生产构建通过。
 - `git diff --check` 通过。
 
