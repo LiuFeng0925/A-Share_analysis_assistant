@@ -10,7 +10,9 @@ from apscheduler.events import EVENT_SCHEDULER_SHUTDOWN
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from a_share_radar.domain.cache_state import RefreshPriority
 from a_share_radar.services.market_clock import MarketClock
+from a_share_radar.services.refresh_coordinator import RefreshCoordinator, RefreshKey
 from a_share_radar.services.snapshot_collector import SnapshotCollector
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,7 @@ class _SchedulerRuntime:
     jobs_idle: asyncio.Event
     active_jobs: int = 0
     indicator_task: asyncio.Task | None = None
+    accepting: bool = True
 
 
 _RUNTIMES: WeakKeyDictionary[AsyncIOScheduler, _SchedulerRuntime] = WeakKeyDictionary()
@@ -35,6 +38,8 @@ def create_scheduler(
     maintenance_callback: Callable[[], Awaitable[None]] | None = None,
     daily_history_callback: Callable[[], Awaitable[None]] | None = None,
     indicator_callback: Callable[[datetime], Awaitable[None]] | None = None,
+    *,
+    coordinator: RefreshCoordinator | None = None,
 ) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=SHANGHAI)
     jobs_idle = asyncio.Event()
@@ -57,6 +62,18 @@ def create_scheduler(
             if runtime.active_jobs == 0:
                 runtime.jobs_idle.set()
 
+    async def submit_or_run(
+        key: RefreshKey,
+        priority: RefreshPriority,
+        operation: Callable[[], Awaitable[None]],
+    ) -> None:
+        if not runtime.accepting:
+            return
+        if coordinator is None:
+            await operation()
+            return
+        await coordinator.submit(key, priority, operation)
+
     def trigger_indicator_refresh(at: datetime) -> None:
         if indicator_callback is None:
             return
@@ -77,26 +94,62 @@ def create_scheduler(
     async def collect_if_open() -> None:
         async def collect() -> None:
             now = datetime.now(SHANGHAI)
-            if not clock.is_open(now):
-                return
             try:
                 await collector.collect_once(now)
-                trigger_indicator_refresh(now)
+                if indicator_callback is not None and coordinator is not None:
+                    await coordinator.submit(
+                        RefreshKey("market-indicators", "ALL", "ALL", "1d", "qfq"),
+                        RefreshPriority.MARKET_INDICATOR,
+                        lambda: indicator_callback(now),
+                    )
+                else:
+                    trigger_indicator_refresh(now)
             except Exception:
                 logger.exception("全市场行情采集失败，继续保留上一批有效数据")
 
-        await run_managed(collect)
+        async def submit() -> None:
+            now = datetime.now(SHANGHAI)
+            if not clock.is_open(now):
+                return
+            await submit_or_run(
+                RefreshKey("market-snapshot", "ALL", "ALL", "quote", "none"),
+                RefreshPriority.MARKET_SNAPSHOT,
+                collect,
+            )
+
+        await run_managed(submit)
 
     async def archive_managed() -> None:
-        await run_managed(archive_callback)
+        await run_managed(
+            lambda: submit_or_run(
+                RefreshKey("archive", "ALL", "ALL", "snapshot", "none"),
+                RefreshPriority.HISTORY_BACKFILL,
+                archive_callback,
+            )
+        )
 
     async def maintenance_managed() -> None:
         if maintenance_callback is not None:
-            await run_managed(maintenance_callback)
+            await run_managed(
+                lambda: submit_or_run(
+                    RefreshKey("maintenance", "ALL", "ALL", "master", "none"),
+                    RefreshPriority.HISTORY_BACKFILL,
+                    maintenance_callback,
+                )
+            )
 
     async def daily_history_managed() -> None:
         if daily_history_callback is not None:
-            await run_managed(daily_history_callback)
+            now = datetime.now(SHANGHAI)
+            if clock.is_open(now):
+                return
+            await run_managed(
+                lambda: submit_or_run(
+                    RefreshKey("history-backfill", "ALL", "ALL", "1d", "qfq"),
+                    RefreshPriority.HISTORY_BACKFILL,
+                    daily_history_callback,
+                )
+            )
 
     scheduler.add_job(
         collect_if_open,
@@ -131,6 +184,7 @@ async def shutdown_scheduler(scheduler: AsyncIOScheduler) -> None:
     if not scheduler.running:
         return
     runtime = _RUNTIMES[scheduler]
+    runtime.accepting = False
     scheduler.pause()
     scheduler.shutdown(wait=False)
     await runtime.shutdown_complete.wait()

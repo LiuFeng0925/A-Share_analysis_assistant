@@ -107,6 +107,7 @@ class BarService:
         self.query_cache_max_entries = query_cache_max_entries
         self.range_recheck_seconds = range_recheck_seconds
         self.now_provider = now_provider or (lambda: datetime.now(SHANGHAI))
+        self._owns_coordinator = coordinator is None
         self.coordinator = coordinator or RefreshCoordinator(worker_count=2)
         self._daily_inflight: dict[DailyKey, asyncio.Task[list[Bar]]] = {}
         self._provider_inflight: set[asyncio.Task[list[Bar]]] = set()
@@ -1398,7 +1399,8 @@ class BarService:
 
     async def close(self) -> None:
         self._closed = True
-        await self.coordinator.close()
+        if self._owns_coordinator:
+            await self.coordinator.close()
         tasks = list(
             {
                 *self._daily_inflight.values(),
@@ -1447,11 +1449,16 @@ class HistoryBootstrapper:
         repository: MarketRepository,
         delay_seconds: float,
         now_provider: Callable[[], datetime] | None = None,
+        batch_size: int = 20,
     ) -> None:
+        if batch_size < 1:
+            raise ValueError("历史回补批量必须大于零")
         self.bar_service = bar_service
         self.repository = repository
         self.delay_seconds = delay_seconds
         self.now_provider = now_provider or (lambda: datetime.now(SHANGHAI))
+        self.batch_size = batch_size
+        self._cursor = 0
         self._run_lock = asyncio.Lock()
         self._rerun_requested = False
 
@@ -1471,14 +1478,48 @@ class HistoryBootstrapper:
         trading_days = await _run_repository_call(self.repository.list_trading_days)
         end_date = self._latest_completed_day(now, trading_days)
         stocks = await _run_repository_call(self.repository.list_all_stocks)
+        await self._process_stocks(stocks, end_date)
+
+    async def run_batch(
+        self,
+        *,
+        market_open: bool | Callable[[], bool] = False,
+    ) -> None:
+        is_open = market_open if callable(market_open) else lambda: market_open
+        if is_open():
+            return
+        now = self.now_provider().astimezone(SHANGHAI)
+        trading_days = await _run_repository_call(self.repository.list_trading_days)
+        end_date = self._latest_completed_day(now, trading_days)
+        stocks = await _run_repository_call(self.repository.list_all_stocks)
+        if not stocks:
+            self._cursor = 0
+            return
+        start = self._cursor % len(stocks)
+        batch = [stocks[(start + index) % len(stocks)] for index in range(min(self.batch_size, len(stocks)))]
+        processed = await self._process_stocks(batch, end_date, stop_before=is_open)
+        self._cursor = (start + processed) % len(stocks)
+
+    async def _process_stocks(
+        self,
+        stocks: list[Stock],
+        end_date: date,
+        *,
+        stop_before: Callable[[], bool] | None = None,
+    ) -> int:
+        processed = 0
         for stock in stocks:
+            if stop_before is not None and stop_before():
+                return processed
             try:
                 await self.bar_service.ensure_daily_history(stock, end_date)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("日 K 回补失败：%s.%s", stock.market, stock.code)
+            processed += 1
             await asyncio.sleep(self.delay_seconds)
+        return processed
 
     @staticmethod
     def _latest_completed_day(now: datetime, trading_days: set[date]) -> date:

@@ -1223,6 +1223,41 @@ async def test_market_indicator_refresh_calculates_one_bundle_per_stock(
     assert calls == [("600519", 1)]
 
 
+async def test_market_indicator_submission_batches_with_cursor_and_retries_stale_version(
+    repository, monkeypatch
+):
+    now = datetime(2026, 7, 11, 15, 30, tzinfo=TZ)
+    stocks = [
+        Stock("600519", Market.SH, "贵州茅台"),
+        Stock("000001", Market.SZ, "平安银行"),
+    ]
+    repository.upsert_stocks(stocks)
+    for stock in stocks:
+        repository.commit_bars(
+            BarSeriesKey(stock.market, stock.code, "1d", "qfq"),
+            [replace(daily_bar(0, 10.0), market=stock.market, code=stock.code)],
+            now,
+        )
+    service = IndicatorService(repository, market_batch_size=1)
+    calls: list[tuple[str, int, RefreshPriority]] = []
+
+    async def record_request(stock, now, key, source_bar_version, priority):
+        calls.append((stock.code, source_bar_version, priority))
+        return True
+
+    monkeypatch.setattr(service, "request_bundle_refresh", record_request)
+
+    await service.submit_market_indicator_batch(now, market_open=False)
+    await service.submit_market_indicator_batch(now, market_open=False)
+    await service.submit_market_indicator_batch(now, market_open=False)
+
+    assert calls == [
+        ("600519", 1, RefreshPriority.MARKET_INDICATOR),
+        ("000001", 1, RefreshPriority.MARKET_INDICATOR),
+        ("600519", 1, RefreshPriority.MARKET_INDICATOR),
+    ]
+
+
 async def test_indicator_service_get_stock_macd_does_not_refresh_for_algorithm_version(
     repository,
 ):

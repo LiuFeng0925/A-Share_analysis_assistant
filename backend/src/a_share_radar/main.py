@@ -15,12 +15,22 @@ from a_share_radar.config import Settings
 from a_share_radar.data_sources.akshare_source import AkshareSource
 from a_share_radar.data_sources.fixture_source import FixtureSource
 from a_share_radar.data_sources.protocol import MarketDataSource
+from a_share_radar.domain.cache_state import RefreshPriority
 from a_share_radar.domain.models import Bar, BarFetchBatch, Stock
 from a_share_radar.services.bar_service import BarService, HistoryBootstrapper
+from a_share_radar.services.detail_service import DetailService
 from a_share_radar.services.indicator_service import IndicatorService
 from a_share_radar.services.market_clock import MarketClock
+from a_share_radar.services.refresh_coordinator import (
+    ActiveSeriesRegistry,
+    RefreshCoordinator,
+    RefreshKey,
+)
 from a_share_radar.services.scheduler import create_scheduler, shutdown_scheduler
-from a_share_radar.services.snapshot_collector import SnapshotCollector
+from a_share_radar.services.snapshot_collector import (
+    ActiveSnapshotUpdater,
+    SnapshotCollector,
+)
 from a_share_radar.storage.archive import archive_pending_snapshots
 from a_share_radar.storage.database import Database
 from a_share_radar.storage.repository import MarketRepository
@@ -128,15 +138,38 @@ def create_app(
     else:
         resolved_now_provider = now_provider or system_now
 
+    refresh_coordinator = RefreshCoordinator(worker_count=2)
+    active_series_registry = ActiveSeriesRegistry()
     injected_repository = MarketRepository(database) if database is not None else None
     injected_bar_service = (
-        BarService(resolved_source, injected_repository, resolved_settings.history_days)
+        BarService(
+            resolved_source,
+            injected_repository,
+            resolved_settings.history_days,
+            coordinator=refresh_coordinator,
+        )
         if injected_repository is not None
         else None
     )
     injected_indicator_service = (
-        IndicatorService(injected_repository, injected_bar_service)
+        IndicatorService(
+            injected_repository,
+            injected_bar_service,
+            coordinator=refresh_coordinator,
+        )
         if injected_repository is not None
+        else None
+    )
+    injected_detail_service = (
+        DetailService(
+            injected_repository,
+            injected_bar_service,
+            injected_indicator_service,
+            active_series_registry,
+        )
+        if injected_repository is not None
+        and injected_bar_service is not None
+        and injected_indicator_service is not None
         else None
     )
     stock_master_minimum_count = (
@@ -151,18 +184,35 @@ def create_app(
         scheduler = None
         initial_snapshot_task = None
         history_task = None
-        indicator_task = None
         bar_service = injected_bar_service
         indicator_service = injected_indicator_service
+        detail_service = injected_detail_service
         try:
             repository = injected_repository or MarketRepository(resolved_database)
             bar_service = bar_service or BarService(
-                resolved_source, repository, resolved_settings.history_days
+                resolved_source,
+                repository,
+                resolved_settings.history_days,
+                coordinator=refresh_coordinator,
             )
-            indicator_service = indicator_service or IndicatorService(repository, bar_service)
+            indicator_service = indicator_service or IndicatorService(
+                repository,
+                bar_service,
+                coordinator=refresh_coordinator,
+            )
+            detail_service = detail_service or DetailService(
+                repository,
+                bar_service,
+                indicator_service,
+                active_series_registry,
+            )
             app.state.repository = repository
+            app.state.refresh_coordinator = refresh_coordinator
+            app.state.active_series_registry = active_series_registry
             app.state.bar_service = bar_service
             app.state.indicator_service = indicator_service
+            app.state.detail_service = detail_service
+            await refresh_coordinator.start()
 
             if resolved_settings.fixture_source:
                 trading_days, persisted_fixture_now = await _persist_fixture_data(
@@ -220,18 +270,14 @@ def create_app(
                 repository,
                 minimum_expected_count=minimum_expected_count,
                 learn_unknown_stocks=not resolved_settings.fixture_source,
+                after_commit=ActiveSnapshotUpdater(
+                    repository,
+                    active_series_registry,
+                    indicator_service,
+                ),
             )
             app.state.clock = clock
             app.state.collector = collector
-
-            async def refresh_indicators_later(at: datetime) -> None:
-                try:
-                    await indicator_service.refresh_market_indicators(
-                        at,
-                        market_open=clock.is_open(at),
-                    )
-                except Exception:
-                    logger.exception("技术指标刷新失败，继续保留上一批有效指标")
 
             now = resolved_now_provider()
             data_status = await _run_blocking_safely(repository.data_status)
@@ -242,7 +288,10 @@ def create_app(
             async def collect_initial_snapshot_later(snapshot_at: datetime) -> None:
                 try:
                     await collector.collect_once(snapshot_at)
-                    await refresh_indicators_later(snapshot_at)
+                    await indicator_service.submit_market_indicator_batch(
+                        snapshot_at,
+                        market_open=clock.is_open(snapshot_at),
+                    )
                 except Exception:
                     logger.exception("首次全市场行情采集失败，继续使用本地已有数据")
 
@@ -250,20 +299,46 @@ def create_app(
                 clock.trading_days
                 and data_status.latest_quote_count < expected_quote_count
             ):
+                await refresh_coordinator.submit(
+                    RefreshKey("market-snapshot", "ALL", "ALL", "quote", "none"),
+                    RefreshPriority.MARKET_SNAPSHOT,
+                    lambda: collect_initial_snapshot_later(now),
+                )
                 initial_snapshot_task = asyncio.create_task(
-                    collect_initial_snapshot_later(now)
+                    refresh_coordinator.join(),
+                    name="initial-market-refresh-waiter",
                 )
                 app.state.initial_snapshot_task = initial_snapshot_task
             else:
-                indicator_task = asyncio.create_task(refresh_indicators_later(now))
-                app.state.indicator_task = indicator_task
+                await refresh_coordinator.submit(
+                    RefreshKey("market-indicators", "ALL", "ALL", "1d", "qfq"),
+                    RefreshPriority.MARKET_INDICATOR,
+                    lambda: indicator_service.submit_market_indicator_batch(
+                        now,
+                        market_open=False,
+                    ),
+                )
 
             async def bootstrap_history_later() -> None:
-                await bootstrapper.run()
-                await refresh_indicators_later(resolved_now_provider())
+                run_batch = getattr(bootstrapper, "run_batch", None)
+                if run_batch is None:
+                    await bootstrapper.run()
+                    return
+                await run_batch(
+                    market_open=lambda: clock.is_open(resolved_now_provider())
+                )
 
-            history_task = asyncio.create_task(bootstrap_history_later())
-            app.state.history_task = history_task
+            if not clock.is_open(now):
+                await refresh_coordinator.submit(
+                    RefreshKey("history-backfill", "ALL", "ALL", "1d", "qfq"),
+                    RefreshPriority.HISTORY_BACKFILL,
+                    bootstrap_history_later,
+                )
+                history_task = asyncio.create_task(
+                    refresh_coordinator.join(),
+                    name="initial-history-refresh-waiter",
+                )
+                app.state.history_task = history_task
 
             async def archive_at(at: datetime) -> None:
                 failures = await _run_blocking_safely(
@@ -312,8 +387,13 @@ def create_app(
                 await archive_at(now)
 
             async def daily_history_later() -> None:
-                await bootstrapper.run()
-                await refresh_indicators_later(resolved_now_provider())
+                await bootstrap_history_later()
+
+            async def market_indicators_later(at: datetime) -> None:
+                await indicator_service.submit_market_indicator_batch(
+                    at,
+                    market_open=clock.is_open(at),
+                )
 
             scheduler = create_scheduler(
                 clock,
@@ -321,54 +401,37 @@ def create_app(
                 archive_later,
                 maintenance_later,
                 daily_history_later,
-                refresh_indicators_later,
+                market_indicators_later,
+                coordinator=refresh_coordinator,
             )
             app.state.scheduler = scheduler
             scheduler.start()
             yield
         finally:
             try:
-                if initial_snapshot_task is not None:
-                    initial_snapshot_task.cancel()
-                    try:
-                        await initial_snapshot_task
-                    except asyncio.CancelledError:
-                        pass
-                    except Exception:
-                        logger.exception("首次全市场行情采集任务异常退出")
+                if scheduler is not None and scheduler.running:
+                    await shutdown_scheduler(scheduler)
             finally:
                 try:
-                    if indicator_task is not None:
-                        indicator_task.cancel()
-                        try:
-                            await indicator_task
-                        except asyncio.CancelledError:
-                            pass
-                        except Exception:
-                            logger.exception("技术指标预热任务异常退出")
+                    await refresh_coordinator.close()
                 finally:
                     try:
-                        if history_task is not None:
-                            history_task.cancel()
-                            try:
-                                await history_task
-                            except asyncio.CancelledError:
-                                pass
-                            except Exception:
-                                logger.exception("日 K 回补任务异常退出")
+                        waiters = [
+                            task
+                            for task in (initial_snapshot_task, history_task)
+                            if task is not None
+                        ]
+                        if waiters:
+                            await asyncio.gather(*waiters, return_exceptions=True)
                     finally:
-                        try:
-                            if scheduler is not None and scheduler.running:
-                                await shutdown_scheduler(scheduler)
-                        finally:
-                            if database is None:
-                                try:
-                                    if bar_service is not None:
-                                        await bar_service.close()
-                                finally:
-                                    resolved_database.close()
-                            elif bar_service is not None:
-                                await bar_service.close()
+                        if database is None:
+                            try:
+                                if bar_service is not None:
+                                    await bar_service.close()
+                            finally:
+                                resolved_database.close()
+                        elif bar_service is not None:
+                            await bar_service.close()
 
     app = FastAPI(title="A 股雷达", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
@@ -383,6 +446,8 @@ def create_app(
     )
     app.state.settings = resolved_settings
     app.state.repository = injected_repository
+    app.state.refresh_coordinator = refresh_coordinator
+    app.state.active_series_registry = active_series_registry
     app.state.bar_service = injected_bar_service
     app.state.source = resolved_source
     app.state.clock = None
@@ -391,6 +456,7 @@ def create_app(
     app.state.history_task = None
     app.state.indicator_task = None
     app.state.indicator_service = injected_indicator_service
+    app.state.detail_service = injected_detail_service
     app.state.now_provider = resolved_now_provider
 
     @app.exception_handler(RequestValidationError)

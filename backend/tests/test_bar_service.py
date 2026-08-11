@@ -1692,6 +1692,58 @@ async def test_history_bootstrapper_continues_after_one_stock_fails(
     assert attempted == ["600519", "000001"]
 
 
+async def test_history_bootstrapper_batches_with_cursor_and_skips_new_batch_when_open(
+    monkeypatch, repository, fake_source
+):
+    repository.upsert_stocks(fake_source.stock_rows)
+    service = BarService(fake_source, repository, history_days=60)
+    attempted: list[str] = []
+
+    async def ensure(stock, end_date):
+        attempted.append(stock.code)
+        return []
+
+    monkeypatch.setattr(service, "ensure_daily_history", ensure)
+    bootstrapper = HistoryBootstrapper(
+        service,
+        repository,
+        delay_seconds=0,
+        batch_size=1,
+    )
+
+    await bootstrapper.run_batch(market_open=True)
+    await bootstrapper.run_batch(market_open=False)
+    await bootstrapper.run_batch(market_open=False)
+
+    assert attempted == ["600519", "000001"]
+
+
+async def test_history_bootstrapper_cursor_stops_at_safe_boundary_when_market_opens(
+    monkeypatch, repository, fake_source
+):
+    repository.upsert_stocks(fake_source.stock_rows)
+    service = BarService(fake_source, repository, history_days=60)
+    attempted: list[str] = []
+
+    async def ensure(stock, end_date):
+        attempted.append(stock.code)
+        return []
+
+    checks = iter((False, False, True))
+    monkeypatch.setattr(service, "ensure_daily_history", ensure)
+    bootstrapper = HistoryBootstrapper(
+        service,
+        repository,
+        delay_seconds=0,
+        batch_size=2,
+    )
+
+    await bootstrapper.run_batch(market_open=lambda: next(checks))
+    await bootstrapper.run_batch(market_open=False)
+
+    assert attempted == ["600519", "000001", "600519"]
+
+
 async def test_history_bootstrapper_exits_when_cancelled(repository, fake_source):
     repository.upsert_stocks(fake_source.stock_rows)
     service = BarService(fake_source, repository, history_days=60)
@@ -1709,6 +1761,24 @@ async def test_history_bootstrapper_exits_when_cancelled(repository, fake_source
 
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_bar_service_close_does_not_close_injected_shared_coordinator(
+    repository, fake_source
+):
+    coordinator = RefreshCoordinator(worker_count=1)
+    await coordinator.start()
+    service = BarService(
+        fake_source,
+        repository,
+        history_days=60,
+        coordinator=coordinator,
+    )
+
+    await service.close()
+
+    assert coordinator._closed is False
+    await coordinator.close()
 
 
 def test_create_app_exposes_injected_repository_and_bar_service_without_lifespan(

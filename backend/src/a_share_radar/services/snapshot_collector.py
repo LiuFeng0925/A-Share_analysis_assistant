@@ -7,7 +7,14 @@ from math import isfinite
 from typing import Any
 
 from a_share_radar.data_sources.protocol import MarketDataSource
-from a_share_radar.domain.models import QuoteSnapshot, Stock
+from a_share_radar.domain.cache_state import BarSeriesKey, RefreshPriority
+from a_share_radar.domain.models import Bar, QuoteSnapshot, Stock
+from a_share_radar.services.dynamic_bars import (
+    CumulativeBaseline,
+    merge_snapshot_bar,
+    session_bucket_end,
+)
+from a_share_radar.services.refresh_coordinator import ActiveSeriesRegistry
 from a_share_radar.storage.repository import MarketRepository
 
 logger = logging.getLogger(__name__)
@@ -27,6 +34,118 @@ class CollectionResult:
     expected_row_count: int
     coverage_ratio: float
     quality_status: str
+
+
+class ActiveSnapshotUpdater:
+    """把已入库的全市场快照合并到近期活跃的动态 K 线。"""
+
+    SUPPORTED_PERIODS = frozenset({"1m", "5m", "15m", "30m", "60m", "1d"})
+
+    def __init__(
+        self,
+        repository: MarketRepository,
+        active_series: ActiveSeriesRegistry,
+        indicator_service,
+    ) -> None:
+        self.repository = repository
+        self.active_series = active_series
+        self.indicator_service = indicator_service
+        self._baselines: dict[BarSeriesKey, CumulativeBaseline] = {}
+
+    async def __call__(
+        self,
+        quotes: Sequence[QuoteSnapshot],
+        market_time: datetime,
+    ) -> None:
+        quote_by_stock = {(quote.market, quote.code): quote for quote in quotes}
+        grouped: dict[tuple, list[BarSeriesKey]] = {}
+        for key in self.active_series.list_active(market_time):
+            if key.period not in self.SUPPORTED_PERIODS:
+                continue
+            if (key.market, key.code) not in quote_by_stock:
+                continue
+            grouped.setdefault((key.market, key.code), []).append(key)
+
+        for identity, keys in grouped.items():
+            quote = quote_by_stock[identity]
+            stock = Stock(quote.code, quote.market, quote.name)
+            prepared = await asyncio.gather(
+                *(self._prepare_update(key, quote, market_time) for key in keys)
+            )
+            for key, previous_version, update in prepared:
+                if update is None:
+                    continue
+                state = await self._run_blocking(
+                    self.repository.commit_bars,
+                    key,
+                    [update.bar],
+                    market_time,
+                )
+                self._baselines[key] = update.baseline
+                if state.bar_version <= previous_version:
+                    continue
+                await self.indicator_service.request_bundle_refresh(
+                    stock,
+                    market_time,
+                    key,
+                    state.bar_version,
+                    RefreshPriority.ACTIVE_DETAIL,
+                )
+
+    async def _prepare_update(
+        self,
+        key: BarSeriesKey,
+        quote: QuoteSnapshot,
+        market_time: datetime,
+    ):
+        day_start = market_time.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = market_time.replace(hour=23, minute=59, second=59, microsecond=999999)
+        snapshot = await self._run_blocking(
+            self.repository.get_bar_series_snapshot,
+            key,
+            day_start,
+            day_end,
+        )
+        previous: Bar | None = snapshot.bars[-1] if snapshot.bars else None
+        previous_version = snapshot.state.bar_version if snapshot.state is not None else 0
+        baseline = self._baselines.get(key)
+        if baseline is None:
+            baseline = self._recover_baseline(previous, quote, key.period)
+        update = merge_snapshot_bar(
+            previous,
+            quote,
+            period=key.period,
+            adjustment=key.adjustment,
+            baseline=baseline,
+        )
+        return key, previous_version, update
+
+    @staticmethod
+    def _recover_baseline(
+        previous: Bar | None,
+        quote: QuoteSnapshot,
+        period: str,
+    ) -> CumulativeBaseline:
+        current_bar_time = session_bucket_end(quote.captured_at, period)
+        if previous is None or previous.bar_time != current_bar_time:
+            return CumulativeBaseline(quote.volume, quote.amount)
+        return CumulativeBaseline(
+            None
+            if quote.volume is None
+            else max(0, quote.volume - previous.volume),
+            None
+            if quote.amount is None
+            else max(0.0, quote.amount - previous.amount),
+        )
+
+    @staticmethod
+    async def _run_blocking(function, *args, **kwargs):
+        worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            await worker
+            raise
 
 
 class SnapshotCollector:

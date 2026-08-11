@@ -618,6 +618,7 @@ async def test_maintenance_retries_master_and_calendar_without_forgetting_cache(
             if job.func.__name__ == "maintenance_managed"
         )
         await maintenance_job.func()
+        await app.state.refresh_coordinator.join()
 
         assert Stock("000001", Market.SZ, "新股") in repository.list_all_stocks()
         assert app.state.clock.trading_days == {cached_day}

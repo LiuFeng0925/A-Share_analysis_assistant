@@ -125,10 +125,15 @@ class IndicatorService:
         repository: MarketRepository,
         bar_service=None,
         coordinator: RefreshCoordinator | None = None,
+        market_batch_size: int = 50,
     ):
+        if market_batch_size < 1:
+            raise ValueError("全市场指标批量必须大于零")
         self.repository = repository
         self.bar_service = bar_service
         self.coordinator = coordinator or RefreshCoordinator(worker_count=2)
+        self.market_batch_size = market_batch_size
+        self._market_cursor = 0
         self._bundle_refreshes: dict[BarSeriesKey, _SharedBundleRefresh] = {}
 
     async def get_cached_bundle(self, key: BarSeriesKey) -> IndicatorBundle | None:
@@ -692,6 +697,47 @@ class IndicatorService:
 
     async def refresh_market_macd(self, now: datetime, *, market_open: bool) -> None:
         await self.refresh_market_indicators(now, market_open=market_open)
+
+    async def submit_market_indicator_batch(
+        self,
+        now: datetime,
+        *,
+        market_open: bool,
+    ) -> int:
+        """从上次游标继续提交有 K 线版本变化的日 K 指标。"""
+        stocks = await _run_repository_call(self.repository.list_all_stocks)
+        if not stocks:
+            self._market_cursor = 0
+            return 0
+        start = self._market_cursor % len(stocks)
+        scanned = 0
+        submitted = 0
+        while scanned < len(stocks) and submitted < self.market_batch_size:
+            stock = stocks[(start + scanned) % len(stocks)]
+            scanned += 1
+            key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+            bar_state, indicator_state = await asyncio.gather(
+                _run_repository_call(self.repository.get_bar_series_state, key),
+                _run_repository_call(self.repository.get_indicator_bundle_state, key),
+            )
+            if bar_state is None or bar_state.bar_version <= 0:
+                continue
+            if (
+                indicator_state is not None
+                and indicator_state.source_bar_version == bar_state.bar_version
+                and indicator_state.refresh_status is RefreshStatus.FRESH
+            ):
+                continue
+            await self.request_bundle_refresh(
+                stock,
+                now,
+                key,
+                bar_state.bar_version,
+                RefreshPriority.MARKET_INDICATOR,
+            )
+            submitted += 1
+        self._market_cursor = (start + scanned) % len(stocks)
+        return submitted
 
     async def refresh_market_indicators(self, now: datetime, *, market_open: bool) -> None:
         stocks = await _run_repository_call(self.repository.list_all_stocks)

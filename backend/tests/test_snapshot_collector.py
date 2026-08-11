@@ -11,8 +11,10 @@ import a_share_radar.main as main_module
 import a_share_radar.services.scheduler as scheduler_module
 import a_share_radar.services.snapshot_collector as collector_module
 from a_share_radar.config import Settings
-from a_share_radar.domain.models import Market, Stock
+from a_share_radar.domain.cache_state import BarSeriesKey, RefreshPriority
+from a_share_radar.domain.models import Bar, Market, QualityStatus, Stock
 from a_share_radar.services.market_clock import MarketClock
+from a_share_radar.services.refresh_coordinator import ActiveSeriesRegistry
 from a_share_radar.services.scheduler import create_scheduler
 from a_share_radar.services.snapshot_collector import SnapshotCollector, SnapshotValidationError
 
@@ -146,6 +148,131 @@ async def test_collector_keeps_committed_snapshot_when_notification_fails(
     assert "行情提交后通知失败" in caplog.text
 
 
+async def test_snapshot_activity_updater_only_updates_recent_supported_series(
+    repository, fake_source
+):
+    repository.upsert_stocks(fake_source.stock_rows)
+    market_time = datetime(2026, 8, 4, 10, 31, tzinfo=TZ)
+    quotes = [replace(row, captured_at=market_time) for row in fake_source.snapshot_rows]
+    registry = ActiveSeriesRegistry()
+    active_keys = (
+        BarSeriesKey(Market.SH, "600519", "1m", "none"),
+        BarSeriesKey(Market.SH, "600519", "5m", "qfq"),
+        BarSeriesKey(Market.SH, "600519", "1d", "qfq"),
+    )
+    for key in active_keys:
+        registry.touch(key, market_time)
+    expired = BarSeriesKey(Market.SH, "600519", "15m", "qfq")
+    weekly = BarSeriesKey(Market.SH, "600519", "1w", "qfq")
+    registry.touch(expired, market_time - timedelta(minutes=6))
+    registry.touch(weekly, market_time)
+
+    class RecordingIndicatorService:
+        def __init__(self):
+            self.calls = []
+
+        async def request_bundle_refresh(
+            self, stock, now, key, source_bar_version, priority
+        ):
+            self.calls.append((stock.code, now, key, source_bar_version, priority))
+            return True
+
+    indicator_service = RecordingIndicatorService()
+    updater = collector_module.ActiveSnapshotUpdater(
+        repository,
+        registry,
+        indicator_service,
+    )
+
+    await updater(quotes, market_time)
+    await updater(quotes, market_time)
+
+    assert {
+        key: repository.get_bar_series_state(key).bar_version for key in active_keys
+    } == {key: 1 for key in active_keys}
+    assert repository.get_bar_series_state(expired) is None
+    assert repository.get_bar_series_state(weekly) is None
+    assert {call[2] for call in indicator_service.calls} == set(active_keys)
+    assert all(call[4] is RefreshPriority.ACTIVE_DETAIL for call in indicator_service.calls)
+
+
+def test_snapshot_activity_updater_recovers_baseline_for_current_bucket_only(
+    fake_source,
+):
+    bar_time = datetime(2026, 8, 4, 10, 35, tzinfo=TZ)
+    previous = Bar(
+        code="600519",
+        market=Market.SH,
+        period="5m",
+        adjustment="qfq",
+        bar_time=bar_time,
+        open_price=10.0,
+        high_price=10.0,
+        low_price=10.0,
+        close_price=10.0,
+        volume=100,
+        amount=1_000.0,
+        source="fixture",
+        is_complete=False,
+        acquired_at=bar_time - timedelta(minutes=1),
+        quality_status=QualityStatus.PARTIAL,
+    )
+    quote = next(row for row in fake_source.snapshot_rows if row.code == "600519")
+    same_bucket = replace(
+        quote,
+        captured_at=datetime(2026, 8, 4, 10, 34, tzinfo=TZ),
+        volume=1_000,
+        amount=10_000.0,
+    )
+    next_bucket = replace(
+        same_bucket,
+        captured_at=datetime(2026, 8, 4, 10, 36, tzinfo=TZ),
+    )
+
+    assert collector_module.ActiveSnapshotUpdater._recover_baseline(
+        previous, same_bucket, "5m"
+    ) == collector_module.CumulativeBaseline(900, 9_000.0)
+    assert collector_module.ActiveSnapshotUpdater._recover_baseline(
+        previous, next_bucket, "5m"
+    ) == collector_module.CumulativeBaseline(1_000, 10_000.0)
+
+
+async def test_scheduler_only_submits_market_snapshot_to_coordinator():
+    clock = RecordingClock(True)
+    collector = RecordingCollector()
+
+    class RecordingCoordinator:
+        def __init__(self):
+            self.submissions = []
+
+        async def submit(self, key, priority, operation):
+            self.submissions.append((key, priority, operation))
+            return True
+
+    coordinator = RecordingCoordinator()
+    scheduler = create_scheduler(
+        clock,
+        collector,
+        _do_nothing,
+        coordinator=coordinator,
+    )
+    job = next(
+        item for item in scheduler.get_jobs() if item.func.__name__ == "collect_if_open"
+    )
+
+    await job.func()
+
+    assert collector.calls == 0
+    assert len(coordinator.submissions) == 1
+    key, priority, operation = coordinator.submissions[0]
+    assert key.kind == "market-snapshot"
+    assert priority is RefreshPriority.MARKET_SNAPSHOT
+
+    await operation()
+
+    assert collector.calls == 1
+
+
 class RecordingClock:
     def __init__(self, is_open: bool):
         self.open = is_open
@@ -269,6 +396,32 @@ def test_create_app_defers_default_database_until_lifespan(tmp_path, fake_source
     assert settings.database_path.exists() is False
 
 
+async def test_lifespan_wires_one_coordinator_registry_and_detail_service(
+    monkeypatch, repository, fake_source
+):
+    class NoOpBootstrapper:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def run_batch(self, **kwargs):
+            return None
+
+    monkeypatch.setattr(main_module, "HistoryBootstrapper", NoOpBootstrapper)
+    set_fixed_now(monkeypatch, datetime(2026, 8, 4, 12, 0, tzinfo=TZ))
+    app = main_module.create_app(source=fake_source, database=repository.database)
+
+    async with app.router.lifespan_context(app):
+        assert app.state.refresh_coordinator is app.state.bar_service.coordinator
+        assert app.state.refresh_coordinator is app.state.indicator_service.coordinator
+        assert app.state.detail_service.bar_service is app.state.bar_service
+        assert app.state.detail_service.indicator_service is app.state.indicator_service
+        assert app.state.detail_service.active_series is app.state.active_series_registry
+
+    assert app.state.refresh_coordinator._workers == []
+    assert app.state.refresh_coordinator._pending == {}
+    assert app.state.refresh_coordinator._queue.empty()
+
+
 @pytest.mark.parametrize(
     ("fixed_now", "should_archive"),
     [
@@ -306,39 +459,32 @@ async def test_lifespan_archive_callback_enforces_close_threshold(
     )
 
 
-async def test_lifespan_cancels_bootstrap_before_scheduler_shutdown(
+async def test_lifespan_finishes_bounded_history_batch_before_coordinator_shutdown(
     monkeypatch, repository, fake_source
 ):
     bootstrap_started = asyncio.Event()
-    bootstrap_cancelled = asyncio.Event()
+    bootstrap_finished = asyncio.Event()
 
-    class BlockingBootstrapper:
+    class BoundedBootstrapper:
         def __init__(
             self, bar_service, repository, delay_seconds, now_provider=None
         ):
             pass
 
-        async def run(self):
+        async def run_batch(self, **kwargs):
             bootstrap_started.set()
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                bootstrap_cancelled.set()
-                raise
+            bootstrap_finished.set()
 
-    async def assert_bootstrap_stopped(scheduler):
-        assert bootstrap_cancelled.is_set()
-        scheduler.shutdown(wait=False)
-
-    monkeypatch.setattr(main_module, "HistoryBootstrapper", BlockingBootstrapper)
-    monkeypatch.setattr(main_module, "shutdown_scheduler", assert_bootstrap_stopped)
+    monkeypatch.setattr(main_module, "HistoryBootstrapper", BoundedBootstrapper)
     set_fixed_now(monkeypatch, datetime(2026, 8, 4, 12, 0, tzinfo=TZ))
     app = main_module.create_app(source=fake_source, database=repository.database)
 
     async with app.router.lifespan_context(app):
         await bootstrap_started.wait()
 
-    assert bootstrap_cancelled.is_set()
+    assert bootstrap_finished.is_set()
+    assert app.state.scheduler.running is False
+    assert app.state.refresh_coordinator._workers == []
 
 
 async def test_lifespan_preserves_local_stocks_when_stock_source_fails(
@@ -531,6 +677,7 @@ async def test_default_database_closes_when_scheduler_creation_fails(
         maintenance_callback,
         daily_history_callback,
         indicator_callback,
+        **kwargs,
     ):
         raise RuntimeError("模拟调度器创建失败")
 
@@ -560,7 +707,7 @@ async def test_default_database_closes_when_scheduler_start_fails(
         main_module,
         "create_scheduler",
         lambda clock, collector, archive_callback, maintenance_callback,
-        daily_history_callback, indicator_callback: StartFailureScheduler(),
+        daily_history_callback, indicator_callback, **kwargs: StartFailureScheduler(),
     )
     settings = Settings(data_dir=tmp_path / "启动失败")
     app = main_module.create_app(settings=settings, source=fake_source)
