@@ -56,15 +56,21 @@ def merge_snapshot_bar(
     baseline: CumulativeBaseline | None,
 ) -> DynamicBarUpdate | None:
     """将一条累计行情合并为当前会话的临时分钟柱或日柱。"""
+    captured_at = _as_shanghai(quote.captured_at)
     if quote.latest_price is None:
         return None
-    bar_time = session_bucket_end(quote.captured_at, period)
+    bar_time = session_bucket_end(captured_at, period)
     if bar_time is None:
         return None
 
     current_baseline = baseline or CumulativeBaseline(volume=0, amount=0.0)
     same_bucket = previous is not None and previous.bar_time == bar_time
     if period == "1d":
+        volume = _nonnegative(quote.volume)
+        amount = _nonnegative(quote.amount)
+        if same_bucket:
+            volume = _current_cumulative(quote.volume, previous.volume)
+            amount = _current_cumulative(quote.amount, previous.amount)
         return DynamicBarUpdate(
             bar=_make_bar(
                 previous if same_bucket else None,
@@ -72,8 +78,8 @@ def merge_snapshot_bar(
                 period=period,
                 adjustment=adjustment,
                 bar_time=bar_time,
-                volume=_nonnegative(quote.volume),
-                amount=_nonnegative(quote.amount),
+                volume=volume,
+                amount=amount,
             ),
             baseline=current_baseline,
         )
@@ -83,9 +89,12 @@ def merge_snapshot_bar(
         same_bucket = False
 
     if same_bucket:
-        volume, amount, regressed = _bucket_totals(quote, current_baseline)
-        if regressed:
+        volume, amount, volume_regressed, amount_regressed = _bucket_totals(
+            quote, current_baseline
+        )
+        if volume_regressed or quote.volume is None:
             volume = previous.volume
+        if amount_regressed or quote.amount is None:
             amount = previous.amount
         return DynamicBarUpdate(
             bar=_make_bar(
@@ -102,9 +111,13 @@ def merge_snapshot_bar(
 
     if previous is not None:
         current_baseline = _next_bucket_baseline(current_baseline, previous)
-    volume, amount, regressed = _bucket_totals(quote, current_baseline)
-    if regressed and previous is not None:
-        return DynamicBarUpdate(previous, baseline or current_baseline)
+    volume, amount, volume_regressed, amount_regressed = _bucket_totals(
+        quote, current_baseline
+    )
+    if volume_regressed or amount_regressed:
+        current_baseline = CumulativeBaseline(quote.volume, quote.amount)
+        volume = 0
+        amount = 0.0
     return DynamicBarUpdate(
         bar=_make_bar(
             None,
@@ -152,10 +165,10 @@ def _minute_period(period: str) -> int:
 def _bucket_totals(
     quote: QuoteSnapshot,
     baseline: CumulativeBaseline,
-) -> tuple[int, float, bool]:
+) -> tuple[int, float, bool, bool]:
     volume = _delta(quote.volume, baseline.volume)
     amount = _delta(quote.amount, baseline.amount)
-    return volume[0], amount[0], volume[1] or amount[1]
+    return int(volume[0]), amount[0], volume[1], amount[1]
 
 
 def _delta(value: float | None, baseline: float | None) -> tuple[float, bool]:
@@ -167,6 +180,12 @@ def _delta(value: float | None, baseline: float | None) -> tuple[float, bool]:
     if delta < 0:
         return 0, True
     return delta, False
+
+
+def _current_cumulative(value: float | None, previous: float) -> float:
+    if value is None or value < previous:
+        return previous
+    return value
 
 
 def _next_bucket_baseline(

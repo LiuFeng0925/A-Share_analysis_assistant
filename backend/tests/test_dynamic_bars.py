@@ -212,3 +212,156 @@ def test_cumulative_regression_keeps_previous_values_partial(quote_factory):
     assert result.bar.volume == 50
     assert result.bar.amount == 500.0
     assert result.bar.quality_status is QualityStatus.PARTIAL
+
+
+def test_new_bucket_after_cumulative_regression_uses_new_observation_baseline(
+    quote_factory,
+):
+    previous = merge_snapshot_bar(
+        None,
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 9, 59, tzinfo=TZ),
+            latest_price=50.0,
+            volume=1_200,
+            amount=12_000.0,
+        ),
+        period="30m",
+        adjustment="qfq",
+        baseline=CumulativeBaseline(volume=1_000, amount=10_000.0),
+    )
+    assert previous is not None
+
+    reset = merge_snapshot_bar(
+        previous.bar,
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 10, 0, 1, tzinfo=TZ),
+            latest_price=52.0,
+            volume=900,
+            amount=9_000.0,
+        ),
+        period="30m",
+        adjustment="qfq",
+        baseline=previous.baseline,
+    )
+
+    assert reset is not None
+    assert reset.bar.bar_time == datetime(2026, 8, 11, 10, 30, tzinfo=TZ)
+    assert reset.bar.open_price == reset.bar.high_price == reset.bar.low_price == 52.0
+    assert reset.bar.close_price == 52.0
+    assert reset.bar.volume == 0
+    assert reset.bar.amount == 0.0
+    assert reset.baseline == CumulativeBaseline(volume=900, amount=9_000.0)
+
+    resumed = merge_snapshot_bar(
+        reset.bar,
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 10, 5, tzinfo=TZ),
+            latest_price=53.0,
+            volume=950,
+            amount=9_500.0,
+        ),
+        period="30m",
+        adjustment="qfq",
+        baseline=reset.baseline,
+    )
+
+    assert resumed is not None
+    assert resumed.bar.volume == 50
+    assert resumed.bar.amount == 500.0
+
+
+@pytest.mark.parametrize(
+    ("volume", "amount", "expected_volume", "expected_amount"),
+    [
+        (90, 1_200.0, 100, 1_200.0),
+        (120, 900.0, 120, 1_000.0),
+    ],
+)
+def test_same_day_daily_bar_freezes_only_regressed_cumulative_dimension(
+    quote_factory, volume, amount, expected_volume, expected_amount
+):
+    first = merge_snapshot_bar(
+        None,
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 10, 0, tzinfo=TZ),
+            latest_price=50.0,
+            volume=100,
+            amount=1_000.0,
+        ),
+        period="1d",
+        adjustment="qfq",
+        baseline=None,
+    )
+    assert first is not None
+
+    result = merge_snapshot_bar(
+        first.bar,
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 11, 0, tzinfo=TZ),
+            latest_price=52.0,
+            volume=volume,
+            amount=amount,
+        ),
+        period="1d",
+        adjustment="qfq",
+        baseline=first.baseline,
+    )
+
+    assert result is not None
+    assert result.bar.volume == expected_volume
+    assert result.bar.amount == expected_amount
+    assert result.bar.high_price == result.bar.close_price == 52.0
+    assert result.bar.quality_status is QualityStatus.PARTIAL
+
+
+@pytest.mark.parametrize(
+    ("volume", "amount", "expected_volume", "expected_amount"),
+    [
+        (40, 600.0, 50, 100.0),
+        (110, 400.0, 60, 500.0),
+    ],
+)
+def test_same_minute_bucket_freezes_only_regressed_cumulative_dimension(
+    quote_factory, volume, amount, expected_volume, expected_amount
+):
+    baseline = CumulativeBaseline(volume=50, amount=500.0)
+    first = merge_snapshot_bar(
+        None,
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 10, 1, tzinfo=TZ),
+            volume=100,
+            amount=1_000.0,
+        ),
+        period="30m",
+        adjustment="qfq",
+        baseline=baseline,
+    )
+    assert first is not None
+
+    result = merge_snapshot_bar(
+        first.bar,
+        quote_factory(
+            captured_at=datetime(2026, 8, 11, 10, 2, tzinfo=TZ),
+            volume=volume,
+            amount=amount,
+        ),
+        period="30m",
+        adjustment="qfq",
+        baseline=first.baseline,
+    )
+
+    assert result is not None
+    assert result.bar.volume == expected_volume
+    assert result.bar.amount == expected_amount
+
+
+def test_merge_rejects_naive_quote_time_before_skipping_missing_price(quote_factory):
+    quote = quote_factory(
+        captured_at=datetime(2026, 8, 11, 10, 0, tzinfo=TZ).replace(tzinfo=None),
+        latest_price=None,
+    )
+
+    with pytest.raises(ValueError, match="时区"):
+        merge_snapshot_bar(
+            None, quote, period="30m", adjustment="qfq", baseline=None
+        )
