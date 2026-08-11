@@ -303,7 +303,7 @@ async def test_all_bad_bars_leave_partial_ingestion_audit(
     assert audit.invalid_row_count == 1
 
 
-async def test_all_bad_bar_api_reports_partial_instead_of_never_fetched(
+async def test_all_bad_bar_api_reports_background_refresh_audit(
     repository, monkeypatch
 ):
     frame = pd.DataFrame(
@@ -327,6 +327,14 @@ async def test_all_bad_bar_api_reports_partial_instead_of_never_fetched(
         database=repository.database,
         now_provider=lambda: datetime(2026, 8, 4, 10, 32, tzinfo=TZ),
     )
+    await app.state.bar_service.refresh_bars(
+        Market.SZ,
+        "000001",
+        "1m",
+        "today",
+        "none",
+        datetime(2026, 8, 4, 10, 32, tzinfo=TZ),
+    )
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -335,12 +343,6 @@ async def test_all_bad_bar_api_reports_partial_instead_of_never_fetched(
             "/api/stocks/SZ/000001/bars",
             params={"period": "1m", "range": "today", "adjustment": "none"},
         )
-        await app.state.bar_service.coordinator.join()
-        response = await client.get(
-            "/api/stocks/SZ/000001/bars",
-            params={"period": "1m", "range": "today", "adjustment": "none"},
-        )
-        await app.state.bar_service.coordinator.join()
 
     assert response.status_code == 200
     body = response.json()

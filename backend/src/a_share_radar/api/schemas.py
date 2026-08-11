@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from a_share_radar.domain.cache_state import RefreshStatus
 from a_share_radar.domain.models import Market, QualityStatus
 
 MacdDivergenceLabel = Literal[
@@ -340,6 +341,48 @@ class BbiBollIndicatorResponse(AttributeModel):
     summary: BbiBollSummaryResponse
     items: list[BbiBollPointResponse]
     tags: list[BandTagResponse]
+
+
+class IndicatorBundleResponse(AttributeModel):
+    macd: MacdIndicatorResponse | None
+    kdj: KdjIndicatorResponse | None
+    boll: BollIndicatorResponse | None
+    bbiboll: BbiBollIndicatorResponse | None
+    psy: PsyIndicatorResponse | None
+    dmi: DmiIndicatorResponse | None
+
+
+class DetailVersionsResponse(AttributeModel):
+    quote: str | None
+    bar: int
+    indicator: int
+    indicator_source_bar: int
+
+
+class DetailRefreshStatusResponse(AttributeModel):
+    bars: RefreshStatus
+    indicators: RefreshStatus
+
+
+class StockDetailSnapshotResponse(AttributeModel):
+    stock: StockQuoteResponse
+    bars: BarSeriesResponse
+    indicators: IndicatorBundleResponse
+    versions: DetailVersionsResponse
+    status: DetailRefreshStatusResponse
+
+
+class DetailBarUpdateResponse(AttributeModel):
+    replace_all: bool
+    upsert: list[BarResponse]
+
+
+class StockDetailUpdateResponse(AttributeModel):
+    stock: StockQuoteResponse | None
+    bars: DetailBarUpdateResponse | None
+    indicators: IndicatorBundleResponse | None
+    versions: DetailVersionsResponse
+    status: DetailRefreshStatusResponse
 
 
 class DataStatusResponse(AttributeModel):

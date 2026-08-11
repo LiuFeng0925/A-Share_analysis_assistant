@@ -440,7 +440,7 @@ async def test_stock_boll_and_bbiboll_endpoints_return_independent_series_and_ta
     assert bbiboll_body["items"][-1]["middle"] != boll_body["items"][-1]["middle"]
 
 
-async def test_stock_macd_indicator_endpoint_refreshes_when_cache_is_missing(
+async def test_stock_macd_indicator_endpoint_only_reads_cache_when_missing(
     app_with_fixture_data,
 ):
     class FakeIndicatorService:
@@ -456,7 +456,7 @@ async def test_stock_macd_indicator_endpoint_refreshes_when_cache_is_missing(
             period: str = "1d",
         ) -> None:
             self.calls.append((stock.code, market_open, period))
-            seed_macd(app_with_fixture_data, period=period)
+            raise AssertionError("HTTP 读取不得现场刷新指标")
 
     indicator_service = FakeIndicatorService()
     app_with_fixture_data.state.indicator_service = indicator_service
@@ -471,12 +471,12 @@ async def test_stock_macd_indicator_endpoint_refreshes_when_cache_is_missing(
         "/api/stocks/SH/600519/indicators/macd",
     )
 
-    assert response.status_code == 200
-    assert response.json()["summary"]["recent_signal_label"] == "近 3 日金叉"
-    assert indicator_service.calls == [("600519", False, "1d")]
+    assert response.status_code == 404
+    assert response.json() == {"detail": "指标正在准备"}
+    assert indicator_service.calls == []
 
 
-async def test_stock_macd_indicator_endpoint_accepts_minute_period_and_refreshes_that_period(
+async def test_stock_macd_indicator_endpoint_accepts_missing_minute_cache_without_refresh(
     app_with_fixture_data,
 ):
     class FakeIndicatorService:
@@ -492,7 +492,7 @@ async def test_stock_macd_indicator_endpoint_accepts_minute_period_and_refreshes
             period: str = "1d",
         ) -> None:
             self.calls.append((stock.code, market_open, period))
-            seed_macd(app_with_fixture_data, period=period)
+            raise AssertionError("HTTP 读取不得现场刷新指标")
 
     indicator_service = FakeIndicatorService()
     app_with_fixture_data.state.indicator_service = indicator_service
@@ -508,9 +508,9 @@ async def test_stock_macd_indicator_endpoint_accepts_minute_period_and_refreshes
         params={"period": "5m"},
     )
 
-    assert response.status_code == 200
-    assert response.json()["period"] == "5m"
-    assert indicator_service.calls == [("600519", True, "5m")]
+    assert response.status_code == 404
+    assert response.json() == {"detail": "指标正在准备"}
+    assert indicator_service.calls == []
 
 
 async def test_非日线macd详情不返回背离(app_with_fixture_data):
@@ -554,7 +554,7 @@ async def test_stock_kdj_indicator_endpoint_returns_summary_and_series(app_with_
     assert body["items"][0]["j_value"] == 20.4
 
 
-async def test_stock_kdj_indicator_endpoint_refreshes_missing_period(app_with_fixture_data):
+async def test_stock_kdj_indicator_endpoint_only_reads_missing_period_cache(app_with_fixture_data):
     class FakeIndicatorService:
         def __init__(self) -> None:
             self.calls: list[tuple[str, bool, str]] = []
@@ -563,7 +563,7 @@ async def test_stock_kdj_indicator_endpoint_refreshes_missing_period(app_with_fi
             self, stock, now, *, market_open: bool, period: str = "1d"
         ) -> None:
             self.calls.append((stock.code, market_open, period))
-            seed_kdj(app_with_fixture_data, period=period)
+            raise AssertionError("HTTP 读取不得现场刷新指标")
 
     service = FakeIndicatorService()
     app_with_fixture_data.state.indicator_service = service
@@ -577,8 +577,9 @@ async def test_stock_kdj_indicator_endpoint_refreshes_missing_period(app_with_fi
         params={"period": "60m"},
     )
 
-    assert response.status_code == 200
-    assert service.calls == [("600519", True, "60m")]
+    assert response.status_code == 404
+    assert response.json() == {"detail": "指标正在准备"}
+    assert service.calls == []
 
 
 async def test_stock_kdj_indicator_returns_404_for_unknown_stock(app_with_fixture_data):
@@ -610,7 +611,7 @@ async def test_stock_psy_indicator_endpoint_returns_summary_and_series(app_with_
     assert body["items"][0]["ma_signal_type"] == "none"
 
 
-async def test_stock_psy_indicator_endpoint_refreshes_missing_period(app_with_fixture_data):
+async def test_stock_psy_indicator_endpoint_only_reads_missing_period_cache(app_with_fixture_data):
     class FakeIndicatorService:
         def __init__(self) -> None:
             self.calls: list[tuple[str, bool, str]] = []
@@ -619,7 +620,7 @@ async def test_stock_psy_indicator_endpoint_refreshes_missing_period(app_with_fi
             self, stock, now, *, market_open: bool, period: str = "1d"
         ) -> None:
             self.calls.append((stock.code, market_open, period))
-            seed_psy(app_with_fixture_data, period=period)
+            raise AssertionError("HTTP 读取不得现场刷新指标")
 
     service = FakeIndicatorService()
     app_with_fixture_data.state.indicator_service = service
@@ -633,8 +634,9 @@ async def test_stock_psy_indicator_endpoint_refreshes_missing_period(app_with_fi
         params={"period": "60m"},
     )
 
-    assert response.status_code == 200
-    assert service.calls == [("600519", True, "60m")]
+    assert response.status_code == 404
+    assert response.json() == {"detail": "指标正在准备"}
+    assert service.calls == []
 
 
 async def test_stock_dmi_indicator_endpoint_returns_summary_and_series(app_with_fixture_data):
@@ -660,7 +662,7 @@ async def test_stock_dmi_indicator_endpoint_returns_summary_and_series(app_with_
     assert body["items"][0]["adxr"] == 22.8
 
 
-async def test_stock_dmi_indicator_endpoint_refreshes_missing_period(app_with_fixture_data):
+async def test_stock_dmi_indicator_endpoint_only_reads_missing_period_cache(app_with_fixture_data):
     class FakeIndicatorService:
         def __init__(self) -> None:
             self.calls: list[tuple[str, bool, str]] = []
@@ -669,7 +671,7 @@ async def test_stock_dmi_indicator_endpoint_refreshes_missing_period(app_with_fi
             self, stock, now, *, market_open: bool, period: str = "1d"
         ) -> None:
             self.calls.append((stock.code, market_open, period))
-            seed_dmi(app_with_fixture_data, period=period)
+            raise AssertionError("HTTP 读取不得现场刷新指标")
 
     service = FakeIndicatorService()
     app_with_fixture_data.state.indicator_service = service
@@ -683,5 +685,6 @@ async def test_stock_dmi_indicator_endpoint_refreshes_missing_period(app_with_fi
         params={"period": "60m"},
     )
 
-    assert response.status_code == 200
-    assert service.calls == [("600519", True, "60m")]
+    assert response.status_code == 404
+    assert response.json() == {"detail": "指标正在准备"}
+    assert service.calls == []

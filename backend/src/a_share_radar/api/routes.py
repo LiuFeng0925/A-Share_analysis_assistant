@@ -11,11 +11,17 @@ from a_share_radar.api.schemas import (
     BbiBollIndicatorResponse,
     BollIndicatorResponse,
     DataStatusResponse,
+    DetailBarUpdateResponse,
+    DetailRefreshStatusResponse,
+    DetailVersionsResponse,
     DmiIndicatorResponse,
+    IndicatorBundleResponse,
     KdjIndicatorResponse,
     MacdIndicatorResponse,
     MarketSummaryResponse,
     PsyIndicatorResponse,
+    StockDetailSnapshotResponse,
+    StockDetailUpdateResponse,
     StockPageResponse,
     StockQuoteResponse,
 )
@@ -24,6 +30,13 @@ from a_share_radar.services.bar_service import (
     BarQueryValidationError,
     BarStockNotFoundError,
 )
+from a_share_radar.services.detail_service import (
+    DetailQueryValidationError,
+    DetailSnapshot,
+    DetailStockNotFoundError,
+    DetailUpdate,
+)
+from a_share_radar.services.indicator_service import IndicatorBundle
 
 router = APIRouter(prefix="/api")
 SortField = Literal[
@@ -84,10 +97,148 @@ MacdDivergenceQuery = Literal[
 ]
 MacdDivergenceCrossQuery = Literal["present", "absent"]
 IndicatorPeriod = Literal["1m", "5m", "15m", "30m", "60m", "1d", "1w", "1mo"]
+DetailIntent = Literal["active", "prefetch"]
 
 
 def request_now(request: Request) -> datetime:
     return request.app.state.now_provider()
+
+
+def _indicator_bundle_response(
+    market: Market,
+    code: str,
+    period: str,
+    bundle: IndicatorBundle | None,
+) -> IndicatorBundleResponse:
+    if bundle is None:
+        return IndicatorBundleResponse(
+            macd=None,
+            kdj=None,
+            boll=None,
+            bbiboll=None,
+            psy=None,
+            dmi=None,
+        )
+    return IndicatorBundleResponse(
+        macd=(
+            MacdIndicatorResponse(
+                market=market,
+                code=code,
+                period=period,
+                summary=bundle.macd.summary,
+                items=list(bundle.macd.points),
+                divergences=(
+                    [event for event in bundle.macd.divergences if event.is_valid]
+                    if period == "1d"
+                    else []
+                ),
+            )
+            if bundle.macd is not None
+            else None
+        ),
+        kdj=(
+            KdjIndicatorResponse(
+                market=market,
+                code=code,
+                period=period,
+                summary=bundle.kdj.summary,
+                items=list(bundle.kdj.points),
+            )
+            if bundle.kdj is not None
+            else None
+        ),
+        boll=(
+            BollIndicatorResponse(
+                market=market,
+                code=code,
+                period=period,
+                summary=bundle.boll.summary,
+                items=list(bundle.boll.points),
+                tags=list(bundle.boll.tags),
+            )
+            if bundle.boll is not None
+            else None
+        ),
+        bbiboll=(
+            BbiBollIndicatorResponse(
+                market=market,
+                code=code,
+                period=period,
+                summary=bundle.bbiboll.summary,
+                items=list(bundle.bbiboll.points),
+                tags=list(bundle.bbiboll.tags),
+            )
+            if bundle.bbiboll is not None
+            else None
+        ),
+        psy=(
+            PsyIndicatorResponse(
+                market=market,
+                code=code,
+                period=period,
+                summary=bundle.psy.summary,
+                items=list(bundle.psy.points),
+            )
+            if bundle.psy is not None
+            else None
+        ),
+        dmi=(
+            DmiIndicatorResponse(
+                market=market,
+                code=code,
+                period=period,
+                summary=bundle.dmi.summary,
+                items=list(bundle.dmi.points),
+            )
+            if bundle.dmi is not None
+            else None
+        ),
+    )
+
+
+def _detail_snapshot_response(snapshot: DetailSnapshot) -> StockDetailSnapshotResponse:
+    market = snapshot.stock.market
+    code = snapshot.stock.code
+    period = snapshot.bars.period
+    return StockDetailSnapshotResponse(
+        stock=StockQuoteResponse.model_validate(snapshot.stock),
+        bars=BarSeriesResponse.model_validate(snapshot.bars),
+        indicators=_indicator_bundle_response(
+            market, code, period, snapshot.indicators
+        ),
+        versions=DetailVersionsResponse.model_validate(snapshot.versions),
+        status=DetailRefreshStatusResponse.model_validate(snapshot.status),
+    )
+
+
+def _detail_update_response(
+    market: Market,
+    code: str,
+    period: str,
+    update: DetailUpdate,
+) -> StockDetailUpdateResponse:
+    return StockDetailUpdateResponse(
+        stock=(
+            StockQuoteResponse.model_validate(update.stock)
+            if update.stock is not None
+            else None
+        ),
+        bars=(
+            DetailBarUpdateResponse(
+                replace_all=update.bars.replace_all,
+                upsert=[BarResponse.model_validate(bar) for bar in update.bars.upsert],
+            )
+            if update.bars is not None
+            else None
+        ),
+        indicators=(
+            _indicator_bundle_response(market, code, period, update.indicators)
+            if update.indicators is not None
+            else None
+        ),
+        versions=DetailVersionsResponse.model_validate(update.versions),
+        status=DetailRefreshStatusResponse.model_validate(update.status),
+    )
 
 
 @router.get("/market/summary", response_model=MarketSummaryResponse)
@@ -196,18 +347,8 @@ async def stock_macd_indicator(
         calculation = await asyncio.to_thread(
             request.app.state.repository.get_macd, market, code, period
         )
-        if calculation is None and indicator_service is not None:
-            await indicator_service.refresh_stock_macd(
-                stock,
-                at,
-                market_open=market_open,
-                period=period,
-            )
-            calculation = await asyncio.to_thread(
-                request.app.state.repository.get_macd, market, code, period
-            )
     if calculation is None:
-        raise HTTPException(status_code=404, detail="MACD 指标暂不可用")
+        raise HTTPException(status_code=404, detail="指标正在准备")
     return MacdIndicatorResponse(
         market=market,
         code=code,
@@ -252,18 +393,8 @@ async def stock_kdj_indicator(
         calculation = await asyncio.to_thread(
             request.app.state.repository.get_kdj, market, code, period
         )
-        if calculation is None and indicator_service is not None:
-            await indicator_service.refresh_stock_kdj(
-                stock,
-                at,
-                market_open=market_open,
-                period=period,
-            )
-            calculation = await asyncio.to_thread(
-                request.app.state.repository.get_kdj, market, code, period
-            )
     if calculation is None:
-        raise HTTPException(status_code=404, detail="KDJ 指标暂不可用")
+        raise HTTPException(status_code=404, detail="指标正在准备")
     return KdjIndicatorResponse(
         market=market,
         code=code,
@@ -303,18 +434,8 @@ async def stock_psy_indicator(
         calculation = await asyncio.to_thread(
             request.app.state.repository.get_psy, market, code, period
         )
-        if calculation is None and indicator_service is not None:
-            await indicator_service.refresh_stock_psy(
-                stock,
-                at,
-                market_open=market_open,
-                period=period,
-            )
-            calculation = await asyncio.to_thread(
-                request.app.state.repository.get_psy, market, code, period
-            )
     if calculation is None:
-        raise HTTPException(status_code=404, detail="PSY 指标暂不可用")
+        raise HTTPException(status_code=404, detail="指标正在准备")
     return PsyIndicatorResponse(
         market=market,
         code=code,
@@ -354,18 +475,8 @@ async def stock_dmi_indicator(
         calculation = await asyncio.to_thread(
             request.app.state.repository.get_dmi, market, code, period
         )
-        if calculation is None and indicator_service is not None:
-            await indicator_service.refresh_stock_dmi(
-                stock,
-                at,
-                market_open=market_open,
-                period=period,
-            )
-            calculation = await asyncio.to_thread(
-                request.app.state.repository.get_dmi, market, code, period
-            )
     if calculation is None:
-        raise HTTPException(status_code=404, detail="DMI 指标暂不可用")
+        raise HTTPException(status_code=404, detail="指标正在准备")
     return DmiIndicatorResponse(
         market=market,
         code=code,
@@ -395,15 +506,8 @@ async def _stock_band_calculation(
     else:
         repository_get = getattr(request.app.state.repository, f"get_{indicator_name}")
         calculation = await asyncio.to_thread(repository_get, market, code, period)
-        refresh_method = getattr(
-            indicator_service, f"refresh_stock_{indicator_name}", None
-        )
-        if calculation is None and refresh_method is not None:
-            await refresh_method(stock, at, market_open=market_open, period=period)
-            calculation = await asyncio.to_thread(repository_get, market, code, period)
     if calculation is None:
-        label = "BOLL" if indicator_name == "boll" else "BBIBOLL"
-        raise HTTPException(status_code=404, detail=f"{label} 指标暂不可用")
+        raise HTTPException(status_code=404, detail="指标正在准备")
     return calculation
 
 
@@ -453,6 +557,76 @@ async def stock_bbiboll_indicator(
     )
 
 
+@router.get(
+    "/stocks/{market}/{code}/detail",
+    response_model=StockDetailSnapshotResponse,
+)
+async def stock_detail_snapshot(
+    request: Request,
+    market: Market,
+    code: str,
+    period: Period,
+    range_name: Annotated[Range, Query(alias="range")],
+    adjustment: Adjustment | None = None,
+    intent: DetailIntent = "active",
+):
+    resolved_adjustment: Adjustment = (
+        adjustment if adjustment is not None else "none" if period == "1m" else "qfq"
+    )
+    try:
+        snapshot = await request.app.state.detail_service.get_snapshot(
+            market,
+            code,
+            period,
+            range_name,
+            resolved_adjustment,
+            request_now(request),
+            intent=intent,
+        )
+    except DetailQueryValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except DetailStockNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return _detail_snapshot_response(snapshot)
+
+
+@router.get(
+    "/stocks/{market}/{code}/detail/updates",
+    response_model=StockDetailUpdateResponse,
+)
+async def stock_detail_updates(
+    request: Request,
+    market: Market,
+    code: str,
+    period: Period,
+    range_name: Annotated[Range, Query(alias="range")],
+    bar_version: Annotated[int, Query(ge=0)],
+    indicator_version: Annotated[int, Query(ge=0)],
+    adjustment: Adjustment | None = None,
+    quote_version: str | None = None,
+):
+    resolved_adjustment: Adjustment = (
+        adjustment if adjustment is not None else "none" if period == "1m" else "qfq"
+    )
+    try:
+        update = await request.app.state.detail_service.get_updates(
+            market,
+            code,
+            period,
+            range_name,
+            resolved_adjustment,
+            request_now(request),
+            quote_version=quote_version,
+            bar_version=bar_version,
+            indicator_version=indicator_version,
+        )
+    except DetailQueryValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except DetailStockNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return _detail_update_response(market, code, period, update)
+
+
 @router.get("/stocks/{market}/{code}/bars", response_model=BarSeriesResponse)
 async def stock_bars(
     request: Request,
@@ -472,7 +646,7 @@ async def stock_bars(
     else:
         resolved_adjustment = adjustment
     try:
-        bars = await request.app.state.bar_service.get_bars(
+        cached = await request.app.state.bar_service.read_cached_bars(
             market,
             code,
             period,
@@ -480,6 +654,7 @@ async def stock_bars(
             resolved_adjustment,
             request_now(request),
         )
+        bars = list(cached.bars)
     except BarQueryValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except BarStockNotFoundError as exc:

@@ -8,6 +8,8 @@ from pydantic import ValidationError
 
 from a_share_radar.config import Settings
 from a_share_radar.main import create_app
+from a_share_radar.services.detail_service import DetailService
+from a_share_radar.services.refresh_coordinator import ActiveSeriesRegistry
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -154,6 +156,180 @@ async def test_stock_detail_returns_404_when_stock_does_not_exist(
     assert response.json() == {"detail": "未找到该股票"}
 
 
+class _CacheOnlyBarService:
+    def __init__(self, delegate):
+        self.delegate = delegate
+        self.refresh_calls = []
+
+    async def read_cached_bars(self, *args):
+        return await self.delegate.read_cached_bars(*args)
+
+    async def latest_ingestion(self, *args):
+        return await self.delegate.latest_ingestion(*args)
+
+    async def request_refresh(self, *args):
+        self.refresh_calls.append(args)
+        return True
+
+
+class _CacheOnlyIndicatorService:
+    def __init__(self, delegate):
+        self.delegate = delegate
+        self.refresh_calls = []
+
+    async def get_cached_bundle(self, *args):
+        return await self.delegate.get_cached_bundle(*args)
+
+    async def request_bundle_refresh(self, *args):
+        self.refresh_calls.append(args)
+        return True
+
+
+def install_detail_service(app):
+    bars = _CacheOnlyBarService(app.state.bar_service)
+    indicators = _CacheOnlyIndicatorService(app.state.indicator_service)
+    app.state.detail_service = DetailService(
+        app.state.repository,
+        bars,
+        indicators,
+        ActiveSeriesRegistry(),
+    )
+    return bars, indicators
+
+
+async def test_detail_snapshot_returns_fixed_cached_contract(app_with_fixture_data):
+    bars, indicators = install_detail_service(app_with_fixture_data)
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/detail",
+        params={
+            "period": "1m",
+            "range": "today",
+            "adjustment": "none",
+            "intent": "active",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["stock"]["code"] == "600519"
+    assert body["bars"]["items"][0]["bar_time"].endswith("+08:00")
+    assert set(body["indicators"]) == {
+        "macd",
+        "kdj",
+        "boll",
+        "bbiboll",
+        "psy",
+        "dmi",
+    }
+    assert set(body["versions"]) == {
+        "quote",
+        "bar",
+        "indicator",
+        "indicator_source_bar",
+    }
+    assert body["status"]["bars"] == "fresh"
+    assert body["status"]["indicators"] == "preparing"
+    assert len(bars.refresh_calls) == 1
+    assert len(indicators.refresh_calls) == 1
+
+
+async def test_detail_snapshot_without_period_cache_returns_200_preparing(
+    app_with_fixture_data,
+):
+    install_detail_service(app_with_fixture_data)
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/detail",
+        params={"period": "30m", "range": "60d", "adjustment": "qfq"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["bars"]["items"] == []
+    assert response.json()["status"] == {
+        "bars": "preparing",
+        "indicators": "preparing",
+    }
+
+
+async def test_detail_updates_omit_unchanged_payloads(app_with_fixture_data):
+    install_detail_service(app_with_fixture_data)
+    snapshot = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/detail",
+        params={"period": "1m", "range": "today", "adjustment": "none"},
+    )
+    versions = snapshot.json()["versions"]
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/detail/updates",
+        params={
+            "period": "1m",
+            "range": "today",
+            "adjustment": "none",
+            "quote_version": versions["quote"],
+            "bar_version": versions["bar"],
+            "indicator_version": versions["indicator"],
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["stock"] is None
+    assert body["bars"] is None
+    assert body["indicators"] is None
+    assert body["versions"] == versions
+
+
+async def test_detail_endpoints_reject_unknown_stock_and_invalid_queries(
+    app_with_fixture_data,
+):
+    install_detail_service(app_with_fixture_data)
+
+    unknown = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/999999/detail",
+        params={"period": "30m", "range": "60d", "adjustment": "qfq"},
+    )
+    invalid_period = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/detail",
+        params={"period": "2m", "range": "60d", "adjustment": "qfq"},
+    )
+    invalid_range = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/detail",
+        params={"period": "30m", "range": "2y", "adjustment": "qfq"},
+    )
+    invalid_adjustment = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/detail",
+        params={"period": "30m", "range": "60d", "adjustment": "bad"},
+    )
+    invalid_intent = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/detail",
+        params={
+            "period": "30m",
+            "range": "60d",
+            "adjustment": "qfq",
+            "intent": "background",
+        },
+    )
+
+    assert unknown.status_code == 404
+    assert unknown.json() == {"detail": "未找到该股票"}
+    assert [
+        invalid_period.status_code,
+        invalid_range.status_code,
+        invalid_adjustment.status_code,
+        invalid_intent.status_code,
+    ] == [422, 422, 422, 422]
+
+
 async def test_today_bars_return_one_minute_semantics(app_with_fixture_data):
     response = await get(
         app_with_fixture_data,
@@ -185,6 +361,22 @@ async def test_today_one_minute_bars_default_to_unadjusted(app_with_fixture_data
 
     assert response.status_code == 200
     assert response.json()["adjustment"] == "none"
+
+
+async def test_legacy_bars_endpoint_only_reads_cache(app_with_fixture_data):
+    async def forbidden_get_bars(*args, **kwargs):
+        raise AssertionError("HTTP 读取不得提交或等待外部刷新")
+
+    app_with_fixture_data.state.bar_service.get_bars = forbidden_get_bars
+
+    response = await get(
+        app_with_fixture_data,
+        "/api/stocks/SH/600519/bars",
+        params={"period": "1m", "range": "today", "adjustment": "none"},
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()["items"]) == 1
 
 
 async def test_bar_series_last_update_uses_acquisition_time(
@@ -326,7 +518,7 @@ async def test_bars_map_invalid_combinations_to_422_with_chinese_detail(
     assert response.json() == {"detail": message}
 
 
-async def test_upstream_value_error_returns_empty_bars_without_leaking_detail(
+async def test_legacy_bars_missing_cache_does_not_touch_upstream(
     app_with_fixture_data, fake_source
 ):
     fake_source.minute_error = ValueError("上游字段转换失败：敏感原文")
@@ -338,18 +530,13 @@ async def test_upstream_value_error_returns_empty_bars_without_leaking_detail(
             "/api/stocks/SZ/000001/bars",
             params={"period": "1m", "range": "today"},
         )
-        await app_with_fixture_data.state.bar_service.coordinator.join()
-        response = await client.get(
-            "/api/stocks/SZ/000001/bars",
-            params={"period": "1m", "range": "today"},
-        )
-        await app_with_fixture_data.state.bar_service.coordinator.join()
 
     body = response.json()
     assert response.status_code == 200
     assert body["items"] == []
-    assert body["fetch_quality_status"] == "error"
-    assert body["fetch_raw_row_count"] == 0
+    assert body["fetch_quality_status"] is None
+    assert body["fetch_raw_row_count"] is None
+    assert fake_source.minute_requests == []
     assert "敏感原文" not in response.text
 
 
