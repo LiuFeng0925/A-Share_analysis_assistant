@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 import sys
 from datetime import datetime, timedelta
@@ -9,10 +10,8 @@ from zoneinfo import ZoneInfo
 
 from httpx import ASGITransport, AsyncClient
 
-from a_share_radar.domain.cache_state import BarSeriesKey
+from a_share_radar.domain.cache_state import BarSeriesKey, RefreshStatus
 from a_share_radar.domain.models import Bar, Market, QualityStatus
-from a_share_radar.services.detail_service import DetailService
-from a_share_radar.services.refresh_coordinator import ActiveSeriesRegistry
 
 TZ = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 8, 4, 14, 31, tzinfo=TZ)
@@ -25,31 +24,6 @@ PROVIDER_METHODS = (
 )
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 BENCHMARK_PATH = PROJECT_DIR / "scripts" / "benchmark_detail.py"
-
-
-class _CacheOnlyBarService:
-    def __init__(self, delegate):
-        self.delegate = delegate
-
-    async def read_cached_bars(self, *args):
-        return await self.delegate.read_cached_bars(*args)
-
-    async def latest_ingestion(self, *args):
-        return await self.delegate.latest_ingestion(*args)
-
-    async def request_refresh(self, *_args):
-        return False
-
-
-class _CacheOnlyIndicatorService:
-    def __init__(self, delegate):
-        self.delegate = delegate
-
-    async def get_cached_bundle(self, *args):
-        return await self.delegate.get_cached_bundle(*args)
-
-    async def request_bundle_refresh(self, *_args):
-        return False
 
 
 def _thirty_minute_bars() -> list[Bar]:
@@ -82,7 +56,7 @@ def _percentile(values: list[float], percentile: float) -> float:
     return ordered[index]
 
 
-async def test_cached_detail_never_calls_provider_and_meets_local_budget(
+async def test_cached_detail_returns_before_real_provider_failure_and_retains_cache(
     app_with_fixture_data,
     fake_source,
     monkeypatch,
@@ -114,36 +88,91 @@ async def test_cached_detail_never_calls_provider_and_meets_local_budget(
         )
     )
 
+    provider_started = asyncio.Event()
+    provider_release = asyncio.Event()
+
+    async def blocked_failed_minute_fetch(*_args, **_kwargs):
+        provider_started.set()
+        await provider_release.wait()
+        raise RuntimeError("模拟上游分钟 K 刷新失败")
+
     for method_name in PROVIDER_METHODS:
+        side_effect = (
+            blocked_failed_minute_fetch
+            if method_name == "fetch_minute_bars"
+            else AssertionError("详情刷新不应访问其他上游方法")
+        )
         monkeypatch.setattr(
             fake_source,
             method_name,
-            AsyncMock(side_effect=AssertionError("HTTP 缓存读取不得访问外部源")),
+            AsyncMock(side_effect=side_effect),
         )
 
-    app_with_fixture_data.state.detail_service = DetailService(
-        repository,
-        _CacheOnlyBarService(app_with_fixture_data.state.bar_service),
-        _CacheOnlyIndicatorService(app_with_fixture_data.state.indicator_service),
-        ActiveSeriesRegistry(),
-    )
+    assert (
+        app_with_fixture_data.state.detail_service.bar_service
+        is app_with_fixture_data.state.bar_service
+    ), "性能验收必须经过真实 BarService"
+    assert (
+        app_with_fixture_data.state.detail_service.indicator_service
+        is app_with_fixture_data.state.indicator_service
+    ), "性能验收必须经过真实 IndicatorService"
+    coordinator = app_with_fixture_data.state.refresh_coordinator
     durations: list[float] = []
-    async with AsyncClient(
-        transport=ASGITransport(app=app_with_fixture_data),
-        base_url="http://test",
-    ) as client:
-        for _ in range(20):
-            started = perf_counter()
-            response = await client.get(
-                "/api/stocks/SH/600519/detail",
-                params={"period": "30m", "range": "60d", "adjustment": "qfq"},
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app_with_fixture_data),
+            base_url="http://test",
+        ) as client:
+            for _ in range(20):
+                started = perf_counter()
+                response = await asyncio.wait_for(
+                    client.get(
+                        "/api/stocks/SH/600519/detail",
+                        params={
+                            "period": "30m",
+                            "range": "60d",
+                            "adjustment": "qfq",
+                        },
+                    ),
+                    timeout=0.2,
+                )
+                durations.append(perf_counter() - started)
+                assert response.status_code == 200
+                assert len(response.json()["bars"]["items"]) == 60
+
+            await asyncio.wait_for(provider_started.wait(), timeout=1)
+            assert not provider_release.is_set()
+            assert fake_source.fetch_minute_bars.await_count == 1
+
+            provider_release.set()
+            await asyncio.wait_for(coordinator.join(), timeout=2)
+            failed_state = repository.get_bar_series_state(key)
+            assert failed_state is not None
+            assert failed_state.refresh_status is RefreshStatus.FAILED
+            assert "模拟上游分钟 K 刷新失败" in (failed_state.last_error or "")
+
+            cached_after_failure = await asyncio.wait_for(
+                client.get(
+                    "/api/stocks/SH/600519/detail",
+                    params={
+                        "period": "30m",
+                        "range": "60d",
+                        "adjustment": "qfq",
+                    },
+                ),
+                timeout=0.2,
             )
-            durations.append(perf_counter() - started)
-            assert response.status_code == 200
-            assert len(response.json()["bars"]["items"]) == 60
+            assert cached_after_failure.status_code == 200
+            assert len(cached_after_failure.json()["bars"]["items"]) == 60
+            assert cached_after_failure.json()["status"]["bars"] == "failed"
+            await asyncio.wait_for(coordinator.join(), timeout=2)
+    finally:
+        provider_release.set()
+        await asyncio.wait_for(coordinator.close(), timeout=2)
 
     for method_name in PROVIDER_METHODS:
-        getattr(fake_source, method_name).assert_not_awaited()
+        if method_name != "fetch_minute_bars":
+            getattr(fake_source, method_name).assert_not_awaited()
     p50 = median(durations)
     p95 = _percentile(durations, 0.95)
     print(f"缓存详情20轮：p50={p50 * 1000:.2f}ms，p95={p95 * 1000:.2f}ms")
@@ -155,36 +184,66 @@ async def test_missing_cache_returns_preparing_without_touching_failed_provider(
     fake_source,
     monkeypatch,
 ):
+    provider_started = asyncio.Event()
+    provider_release = asyncio.Event()
+
+    async def blocked_failed_minute_fetch(*_args, **_kwargs):
+        provider_started.set()
+        await provider_release.wait()
+        raise RuntimeError("模拟冷缓存上游失败")
+
     for method_name in PROVIDER_METHODS:
+        side_effect = (
+            blocked_failed_minute_fetch
+            if method_name == "fetch_minute_bars"
+            else AssertionError("冷缓存详情不应访问其他上游方法")
+        )
         monkeypatch.setattr(
             fake_source,
             method_name,
-            AsyncMock(side_effect=AssertionError("准备态读取不得访问失败的外部源")),
+            AsyncMock(side_effect=side_effect),
         )
-    app_with_fixture_data.state.detail_service = DetailService(
-        app_with_fixture_data.state.repository,
-        _CacheOnlyBarService(app_with_fixture_data.state.bar_service),
-        _CacheOnlyIndicatorService(app_with_fixture_data.state.indicator_service),
-        ActiveSeriesRegistry(),
-    )
 
-    started = perf_counter()
-    async with AsyncClient(
-        transport=ASGITransport(app=app_with_fixture_data),
-        base_url="http://test",
-    ) as client:
-        response = await client.get(
-            "/api/stocks/SH/600519/detail",
-            params={"period": "15m", "range": "60d", "adjustment": "qfq"},
+    coordinator = app_with_fixture_data.state.refresh_coordinator
+    try:
+        started = perf_counter()
+        async with AsyncClient(
+            transport=ASGITransport(app=app_with_fixture_data),
+            base_url="http://test",
+        ) as client:
+            response = await asyncio.wait_for(
+                client.get(
+                    "/api/stocks/SH/600519/detail",
+                    params={
+                        "period": "15m",
+                        "range": "60d",
+                        "adjustment": "qfq",
+                    },
+                ),
+                timeout=0.2,
+            )
+        duration = perf_counter() - started
+        await asyncio.wait_for(provider_started.wait(), timeout=1)
+        assert not provider_release.is_set()
+        provider_release.set()
+        await asyncio.wait_for(coordinator.join(), timeout=2)
+        failed_state = app_with_fixture_data.state.repository.get_bar_series_state(
+            BarSeriesKey(Market.SH, "600519", "15m", "qfq")
         )
-    duration = perf_counter() - started
+        assert failed_state is not None
+        assert failed_state.refresh_status is RefreshStatus.FAILED
+    finally:
+        provider_release.set()
+        await asyncio.wait_for(coordinator.close(), timeout=2)
 
     assert response.status_code == 200
     assert response.json()["bars"]["items"] == []
     assert response.json()["status"]["bars"] == "preparing"
     assert duration < 0.2
+    assert fake_source.fetch_minute_bars.await_count == 1
     for method_name in PROVIDER_METHODS:
-        getattr(fake_source, method_name).assert_not_awaited()
+        if method_name != "fetch_minute_bars":
+            getattr(fake_source, method_name).assert_not_awaited()
 
 
 def test_benchmark_reports_stable_fields_and_returns_nonzero_for_failures(capsys):
@@ -278,4 +337,85 @@ def test_benchmark_reports_stable_fields_and_returns_nonzero_for_failures(capsys
     ]
     for failing_request in (http_failure, parse_failure, business_failure):
         assert benchmark.main(arguments, request_json=failing_request) != 0
+        assert "失败数=" in capsys.readouterr().out
+
+
+def test_benchmark_rejects_http_200_business_failures(capsys):
+    specification = importlib.util.spec_from_file_location(
+        "benchmark_detail_business_failures", BENCHMARK_PATH
+    )
+    assert specification is not None and specification.loader is not None
+    benchmark = importlib.util.module_from_spec(specification)
+    sys.modules[specification.name] = benchmark
+    specification.loader.exec_module(benchmark)
+
+    valid_detail = {
+        "stock": {"market": "SH", "code": "600519"},
+        "bars": {"items": [{"bar_time": "2026-08-04T15:00:00+08:00"}]},
+        "indicators": {},
+        "versions": {
+            "quote": "2026-08-04T15:00:00+08:00",
+            "bar": 1,
+            "indicator": 1,
+            "indicator_source_bar": 1,
+        },
+        "status": {"bars": "fresh", "indicators": "fresh"},
+    }
+    valid_update = {
+        "stock": None,
+        "bars": None,
+        "indicators": None,
+        "versions": valid_detail["versions"],
+        "status": valid_detail["status"],
+    }
+    invalid_responses = [
+        ({**valid_detail, "stock": None}, valid_update),
+        ({**valid_detail, "bars": {"items": "非列表"}}, valid_update),
+        ({**valid_detail, "bars": {"items": []}}, valid_update),
+        (
+            {
+                **valid_detail,
+                "status": {"bars": "failed", "indicators": "fresh"},
+            },
+            valid_update,
+        ),
+        (
+            {
+                **valid_detail,
+                "status": {"bars": "fresh", "indicators": "failed"},
+            },
+            valid_update,
+        ),
+        (
+            valid_detail,
+            {
+                **valid_update,
+                "status": {"bars": "failed", "indicators": "fresh"},
+            },
+        ),
+    ]
+    arguments = [
+        "--base-url",
+        "http://127.0.0.1:8000",
+        "--market",
+        "SH",
+        "--code",
+        "600519",
+        "--rounds",
+        "1",
+    ]
+
+    for invalid_detail, invalid_update in invalid_responses:
+        def request_with_business_failure(
+            url: str,
+            timeout: float,
+            detail=invalid_detail,
+            update=invalid_update,
+        ):
+            del timeout
+            return 200, update if "/updates?" in url else detail
+
+        assert (
+            benchmark.main(arguments, request_json=request_with_business_failure) != 0
+        )
         assert "失败数=" in capsys.readouterr().out

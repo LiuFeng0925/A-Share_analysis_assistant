@@ -129,9 +129,32 @@ def _validate_detail(body: dict[str, Any]) -> None:
     for field_name in ("stock", "bars", "indicators", "versions", "status"):
         if field_name not in body:
             raise ValueError(f"详情响应缺少 {field_name}")
+    stock = body["stock"]
+    if not isinstance(stock, dict) or not stock.get("code"):
+        raise ValueError("详情响应 stock 无效")
+    bars = body["bars"]
+    if not isinstance(bars, dict) or not isinstance(bars.get("items"), list):
+        raise TypeError("详情响应 bars.items 必须为列表")
+    if not bars["items"]:
+        raise ValueError("有缓存详情验收不允许 bars.items 为空")
+    _validate_status(body)
+
+
+def _validate_status(body: dict[str, Any]) -> None:
+    status = body.get("status")
+    if not isinstance(status, dict):
+        raise TypeError("响应 status 无效")
+    failed_parts = [
+        field_name
+        for field_name in ("bars", "indicators")
+        if status.get(field_name) == "failed"
+    ]
+    if failed_parts:
+        raise ValueError(f"业务状态失败：{','.join(failed_parts)}")
 
 
 def _validate_unchanged_update(body: dict[str, Any]) -> None:
+    _validate_status(body)
     for field_name in ("stock", "bars", "indicators"):
         if body.get(field_name) is not None:
             raise ValueError(f"无变化 updates 不应携带 {field_name}")

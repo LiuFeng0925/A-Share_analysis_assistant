@@ -22,6 +22,7 @@ test("详情聚合缓存静默更新动态柱并在故障时保留页面", async
   let scenarioStarted = false;
   let baseSnapshot: any;
   const snapshots = new Map<string, any>();
+  const expectedClientVersions = new Map<string, any>();
 
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
@@ -71,12 +72,18 @@ test("详情聚合缓存静默更新动态柱并在故障时保留页面", async
       };
       snapshot.status = { bars: "fresh", indicators: "fresh" };
       snapshots.set(period, snapshot);
+      expectedClientVersions.set(period, clone(snapshot.versions));
       await route.fulfill({ status: 200, contentType: "application/json", json: snapshot });
       return;
     }
 
     const snapshot = snapshots.get(period);
     if (!snapshot) throw new Error(`缺少 ${period} 聚合快照夹具`);
+    const expectedVersions = expectedClientVersions.get(period);
+    if (!expectedVersions) throw new Error(`缺少 ${period} 客户端版本夹具`);
+    expect(url.searchParams.get("quote_version")).toBe(expectedVersions.quote);
+    expect(url.searchParams.get("bar_version")).toBe(String(expectedVersions.bar));
+    expect(url.searchParams.get("indicator_version")).toBe(String(expectedVersions.indicator));
     if (!scenarioStarted || period !== "30m") {
       await route.fulfill({
         status: 200,
@@ -115,6 +122,7 @@ test("详情聚合缓存静默更新动态柱并在故障时保留页面", async
       snapshot.stock = stock;
       snapshot.bars.items[snapshot.bars.items.length - 1] = current;
       snapshot.versions = { ...snapshot.versions, quote: stock.captured_at, bar: 11 };
+      expectedClientVersions.set(period, clone(snapshot.versions));
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -145,6 +153,7 @@ test("详情聚合缓存静默更新动态柱并在故障时保留页面", async
       };
       snapshot.bars.items.push(next);
       snapshot.versions = { ...snapshot.versions, bar: 12 };
+      expectedClientVersions.set(period, clone(snapshot.versions));
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -174,6 +183,7 @@ test("详情聚合缓存静默更新动态柱并在故障时保留页面", async
         indicator: 21,
         indicator_source_bar: 12,
       };
+      expectedClientVersions.set(period, clone(snapshot.versions));
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -199,6 +209,7 @@ test("详情聚合缓存静默更新动态柱并在故障时保留页面", async
     const replacement = clone(snapshot.bars.items.slice(-60));
     snapshot.bars.items = replacement;
     snapshot.versions = { ...snapshot.versions, bar: 13 };
+    expectedClientVersions.set(period, clone(snapshot.versions));
     await route.fulfill({
       status: 200,
       contentType: "application/json",
