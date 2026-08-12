@@ -1283,24 +1283,37 @@ async def test_market_indicator_pump_continues_batches_and_allows_active_detail_
         )
     coordinator = RefreshCoordinator(worker_count=1)
     await coordinator.start()
+    retry_clock = [0.0]
+    retry_waits: list[tuple[float, asyncio.Event]] = []
+
+    async def controlled_retry_sleep(delay: float) -> None:
+        release = asyncio.Event()
+        retry_waits.append((delay, release))
+        await release.wait()
+
     service = IndicatorService(
         repository,
         coordinator=coordinator,
         market_batch_size=1,
+        market_retry_delays=(1.0, 5.0, 30.0, 60.0),
+        monotonic_provider=lambda: retry_clock[0],
+        retry_sleep=controlled_retry_sleep,
     )
     first_market_started = asyncio.Event()
     release_first_market = asyncio.Event()
     order: list[str] = []
     attempts: dict[str, int] = {}
+    attempted_versions: list[tuple[str, int]] = []
 
     async def controlled_refresh(stock, refresh_now, key, source_bar_version):
         attempts[stock.code] = attempts.get(stock.code, 0) + 1
+        attempted_versions.append((stock.code, source_bar_version))
         order.append(stock.code)
         if stock.code == "600519" and attempts[stock.code] == 1:
             first_market_started.set()
             await release_first_market.wait()
-        if stock.code == "000001" and attempts[stock.code] == 1:
-            raise RuntimeError("模拟首轮指标失败")
+        if stock.code == "000001":
+            raise RuntimeError("模拟指标持续失败")
 
     monkeypatch.setattr(service, "refresh_bundle", controlled_refresh)
 
@@ -1324,15 +1337,101 @@ async def test_market_indicator_pump_continues_batches_and_allows_active_detail_
 
     await asyncio.wait_for(service.wait_market_indicator_idle(), timeout=2)
     await coordinator.join()
-    await service.close()
-    await coordinator.close()
 
     assert active_submitted is True
     assert order[0] == "600519"
     assert order[1] == "601398"
     assert set(order) == {"600519", "000001", "000002", "601398"}
-    assert attempts["000001"] == 2
+    assert attempts["000001"] == 1
+    assert retry_waits[0][0] == 1.0
     assert service.market_cursor == 0
+
+    retry_clock[0] = 1.0
+    retry_waits[0][1].set()
+    while attempts["000001"] < 2:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(service.wait_market_indicator_idle(), timeout=1)
+    assert retry_waits[-1][0] == 5.0
+
+    await service.queue_market_indicator_refreshes(
+        [(stocks[1], keys[1], 2)],
+        now,
+        market_open=False,
+    )
+    while attempts["000001"] < 3:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(service.wait_market_indicator_idle(), timeout=1)
+
+    assert [version for code, version in attempted_versions if code == "000001"] == [
+        1,
+        1,
+        2,
+    ]
+    assert retry_waits[-1][0] == 1.0
+
+    await service.close()
+    await coordinator.close()
+
+
+async def test_permanently_failing_market_target_does_not_hot_loop_and_other_target_finishes(
+    repository, monkeypatch
+):
+    now = datetime(2026, 7, 11, 15, 30, tzinfo=TZ)
+    stocks = [
+        Stock("600519", Market.SH, "贵州茅台"),
+        Stock("000001", Market.SZ, "平安银行"),
+    ]
+    repository.upsert_stocks(stocks)
+    keys = [BarSeriesKey(stock.market, stock.code, "1d", "qfq") for stock in stocks]
+    for stock, key in zip(stocks, keys, strict=True):
+        repository.commit_bars(
+            key,
+            [replace(daily_bar(0, 10.0), market=stock.market, code=stock.code)],
+            now,
+        )
+    coordinator = RefreshCoordinator(worker_count=1)
+    await coordinator.start()
+    retry_waiting = asyncio.Event()
+
+    async def blocked_retry_sleep(delay: float) -> None:
+        assert delay == 1.0
+        retry_waiting.set()
+        await asyncio.Event().wait()
+
+    service = IndicatorService(
+        repository,
+        coordinator=coordinator,
+        market_batch_size=10,
+        market_pump_budget_seconds=0.1,
+        market_retry_delays=(1.0, 5.0, 30.0, 60.0),
+        monotonic_provider=lambda: 0.0,
+        retry_sleep=blocked_retry_sleep,
+    )
+    attempts: dict[str, int] = {}
+
+    async def controlled_refresh(stock, refresh_now, key, source_bar_version):
+        attempts[stock.code] = attempts.get(stock.code, 0) + 1
+        if stock.code == "600519":
+            raise RuntimeError("永久失败")
+
+    monkeypatch.setattr(service, "refresh_bundle", controlled_refresh)
+    await service.queue_market_indicator_refreshes(
+        [(stocks[index], keys[index], 1) for index in range(2)],
+        now,
+        market_open=False,
+    )
+
+    await asyncio.wait_for(retry_waiting.wait(), timeout=1)
+    await asyncio.wait_for(service.wait_market_indicator_idle(), timeout=1)
+    await asyncio.sleep(0.12)
+
+    assert attempts == {"600519": 1, "000001": 1}
+
+    await service.close()
+    await coordinator.close()
+
+    assert service._market_retry_task is not None
+    assert service._market_retry_task.done()
 
 
 async def test_market_indicator_pump_stops_cleanly_on_service_close(

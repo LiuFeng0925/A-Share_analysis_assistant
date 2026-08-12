@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from a_share_radar.domain.cache_state import (
@@ -114,6 +115,8 @@ class _MarketIndicatorTarget:
     source_bar_version: int
     now: datetime
     market_open: bool
+    attempt_count: int = 0
+    next_retry_at: float = 0.0
 
 
 async def _run_repository_call[Result](
@@ -136,18 +139,32 @@ class IndicatorService:
         bar_service=None,
         coordinator: RefreshCoordinator | None = None,
         market_batch_size: int = 50,
+        market_pump_budget_seconds: float = 0.1,
+        market_retry_delays: tuple[float, ...] = (1.0, 5.0, 30.0, 60.0),
+        monotonic_provider: Callable[[], float] = monotonic,
+        retry_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
         if market_batch_size < 1:
             raise ValueError("全市场指标批量必须大于零")
+        if market_pump_budget_seconds <= 0:
+            raise ValueError("全市场指标单轮时间预算必须大于零")
+        if not market_retry_delays or any(delay <= 0 for delay in market_retry_delays):
+            raise ValueError("全市场指标重试间隔必须全部大于零")
         self.repository = repository
         self.bar_service = bar_service
         self.coordinator = coordinator or RefreshCoordinator(worker_count=2)
         self.market_batch_size = market_batch_size
+        self.market_pump_budget_seconds = market_pump_budget_seconds
+        self.market_retry_delays = market_retry_delays
+        self._monotonic = monotonic_provider
+        self._retry_sleep = retry_sleep
         self._market_cursor = 0
         self._bundle_refreshes: dict[BarSeriesKey, _SharedBundleRefresh] = {}
         self._market_targets: dict[BarSeriesKey, _MarketIndicatorTarget] = {}
         self._market_queue: deque[BarSeriesKey] = deque()
+        self._market_queued: set[BarSeriesKey] = set()
         self._market_pump_task: asyncio.Task[None] | None = None
+        self._market_retry_task: asyncio.Task[None] | None = None
         self._market_idle = asyncio.Event()
         self._market_idle.set()
         self._closed = False
@@ -170,7 +187,6 @@ class IndicatorService:
         for stock, key, source_bar_version in targets:
             current = self._market_targets.get(key)
             if current is None:
-                self._market_queue.append(key)
                 added += 1
             elif source_bar_version <= current.source_bar_version:
                 continue
@@ -181,79 +197,156 @@ class IndicatorService:
                 now,
                 market_open,
             )
+            self._enqueue_market_indicator(key)
         if self._market_queue:
-            self._market_idle.clear()
-            if self._market_pump_task is None or self._market_pump_task.done():
-                self._market_pump_task = asyncio.create_task(
-                    self._pump_market_indicators(),
-                    name="market-indicator-pump",
-                )
+            self._start_market_indicator_pump()
         return added
 
+    def _enqueue_market_indicator(self, key: BarSeriesKey) -> None:
+        if key in self._market_queued:
+            return
+        self._market_queue.append(key)
+        self._market_queued.add(key)
+
+    def _start_market_indicator_pump(self) -> None:
+        if self._closed or not self._market_queue:
+            return
+        retry_task = self._market_retry_task
+        if retry_task is not None and not retry_task.done():
+            retry_task.cancel()
+        self._market_retry_task = None
+        if self._market_pump_task is not None and not self._market_pump_task.done():
+            return
+        self._market_idle.clear()
+        self._market_pump_task = asyncio.create_task(
+            self._pump_market_indicators(),
+            name="market-indicator-pump",
+        )
+        self._market_pump_task.add_done_callback(
+            self._market_indicator_pump_finished
+        )
+
+    def _market_indicator_pump_finished(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error("全市场指标后台调度异常", exc_info=error)
+        if self._market_pump_task is not task:
+            return
+        if self._closed:
+            self._market_idle.set()
+            return
+        if self._has_ready_market_indicator(self._monotonic()):
+            self._market_pump_task = None
+            self._start_market_indicator_pump()
+            return
+        self._schedule_market_indicator_retry()
+        self._market_idle.set()
+
+    def _has_ready_market_indicator(self, now: float) -> bool:
+        return any(
+            (target := self._market_targets.get(key)) is not None
+            and target.next_retry_at <= now
+            for key in self._market_queue
+        )
+
+    def _schedule_market_indicator_retry(self) -> None:
+        if self._closed or not self._market_targets:
+            return
+        earliest_retry_at = min(
+            target.next_retry_at for target in self._market_targets.values()
+        )
+        delay = max(0.0, earliest_retry_at - self._monotonic())
+        current = self._market_retry_task
+        if current is not None and not current.done():
+            current.cancel()
+        self._market_retry_task = asyncio.create_task(
+            self._wait_for_market_indicator_retry(delay),
+            name="market-indicator-retry",
+        )
+
+    async def _wait_for_market_indicator_retry(self, delay: float) -> None:
+        await self._retry_sleep(delay)
+        if self._closed:
+            return
+        self._market_retry_task = None
+        self._market_pump_task = None
+        self._start_market_indicator_pump()
+
     async def _pump_market_indicators(self) -> None:
-        try:
-            while self._market_queue and not self._closed:
-                processed = 0
-                retry_keys: list[BarSeriesKey] = []
-                while (
-                    self._market_queue
-                    and processed < self.market_batch_size
-                    and not self._closed
-                ):
-                    key = self._market_queue.popleft()
-                    target = self._market_targets.get(key)
-                    if target is None:
-                        continue
-                    processed += 1
-                    try:
-                        _, shared = await self._request_bundle_refresh_shared(
-                            target.stock,
-                            target.now,
-                            target.key,
-                            target.source_bar_version,
-                            priority=RefreshPriority.MARKET_INDICATOR,
-                            market_open=target.market_open,
-                        )
-                        await self._wait_for_bundle_refresh(shared)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        logger.exception(
-                            "全市场指标后台追赶失败：%s.%s",
-                            target.key.market.value,
-                            target.key.code,
-                        )
-                        retry_keys.append(key)
-                    else:
-                        latest = self._market_targets.get(key)
-                        if (
-                            latest is not None
-                            and latest.source_bar_version
-                            > target.source_bar_version
-                        ):
-                            self._market_queue.append(key)
-                        else:
-                            self._market_targets.pop(key, None)
-                    await asyncio.sleep(0)
-                self._market_queue.extend(retry_keys)
-                if retry_keys:
-                    await asyncio.sleep(0.01)
-                else:
-                    await asyncio.sleep(0)
-        finally:
-            if not self._market_queue:
-                self._market_idle.set()
+        round_started_at = self._monotonic()
+        round_queue_size = len(self._market_queue)
+        attempted_keys: set[BarSeriesKey] = set()
+        scanned = 0
+        processed = 0
+        while (
+            self._market_queue
+            and scanned < round_queue_size
+            and processed < self.market_batch_size
+            and self._monotonic() - round_started_at
+            < self.market_pump_budget_seconds
+            and not self._closed
+        ):
+            key = self._market_queue.popleft()
+            self._market_queued.discard(key)
+            scanned += 1
+            target = self._market_targets.get(key)
+            if target is None:
+                continue
+            if key in attempted_keys or target.next_retry_at > self._monotonic():
+                self._enqueue_market_indicator(key)
+                continue
+            attempted_keys.add(key)
+            processed += 1
+            try:
+                _, shared = await self._request_bundle_refresh_shared(
+                    target.stock,
+                    target.now,
+                    target.key,
+                    target.source_bar_version,
+                    priority=RefreshPriority.MARKET_INDICATOR,
+                    market_open=target.market_open,
+                )
+                await self._wait_for_bundle_refresh(shared)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "全市场指标后台追赶失败：%s.%s",
+                    target.key.market.value,
+                    target.key.code,
+                )
+                latest = self._market_targets.get(key)
+                if latest is target:
+                    target.attempt_count += 1
+                    retry_index = min(
+                        target.attempt_count - 1,
+                        len(self.market_retry_delays) - 1,
+                    )
+                    target.next_retry_at = (
+                        self._monotonic() + self.market_retry_delays[retry_index]
+                    )
+                    self._enqueue_market_indicator(key)
+            else:
+                latest = self._market_targets.get(key)
+                if latest is target:
+                    self._market_targets.pop(key, None)
+            await asyncio.sleep(0)
 
     async def wait_market_indicator_idle(self) -> None:
         await self._market_idle.wait()
 
     async def close(self) -> None:
         self._closed = True
-        task = self._market_pump_task
-        if task is not None and not task.done():
+        tasks = [
+            task
+            for task in (self._market_pump_task, self._market_retry_task)
+            if task is not None and not task.done()
+        ]
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self._market_queue.clear()
+        self._market_queued.clear()
         self._market_targets.clear()
         self._market_idle.set()
 
