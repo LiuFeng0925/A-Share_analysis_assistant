@@ -308,7 +308,9 @@ class BarService:
     ) -> bool:
         await self._validate_query(market, code, period, range_name, adjustment, now)
         await self.coordinator.start()
-        refresh_key = RefreshKey("bars", market.value, code, period, adjustment)
+        refresh_key = RefreshKey(
+            "bars", market.value, code, period, adjustment, range_name
+        )
 
         async def operation() -> None:
             await self.refresh_bars(
@@ -421,27 +423,61 @@ class BarService:
         cached: list[Bar],
     ) -> list[Bar]:
         fetch_start = start
+        fetched: list[Bar] = []
         if cached:
             trading_days = await _run_repository_call(
                 self.repository.list_trading_days
             )
+            head_end = cached[0].bar_time - timedelta(seconds=1)
+            if self._minute_range_has_missing_head(
+                cached[0], start, end, trading_days
+            ) and head_end >= start:
+                fetched.extend(
+                    await self._fetch_minute_provider(
+                        market,
+                        code,
+                        start,
+                        min(head_end, end),
+                        period,
+                        adjustment,
+                    )
+                )
             if self._minute_cache_covers_closed_session(
                 cached[-1], end, trading_days
             ):
-                return []
+                return fetched
             acquired_at = cached[-1].acquired_at or cached[-1].bar_time
             if acquired_at > end - timedelta(seconds=_DYNAMIC_BAR_TTL_SECONDS):
-                return []
+                return fetched
             overlap = timedelta(minutes=int(period.removesuffix("m")))
             fetch_start = max(start, cached[-1].bar_time - overlap)
-        return await self._fetch_minute_provider(
-            market,
-            code,
-            fetch_start,
-            end,
-            period,
-            adjustment,
+        fetched.extend(
+            await self._fetch_minute_provider(
+                market,
+                code,
+                fetch_start,
+                end,
+                period,
+                adjustment,
+            )
         )
+        return fetched
+
+    @staticmethod
+    def _minute_range_has_missing_head(
+        first: Bar,
+        start: datetime,
+        end: datetime,
+        trading_days: set[date],
+    ) -> bool:
+        first_day = first.bar_time.astimezone(SHANGHAI).date()
+        target_days = sorted(
+            day for day in trading_days if start.date() <= day <= end.date()
+        )
+        if target_days:
+            return first_day > target_days[0]
+        # 日历不足时不把自然日空档当成已覆盖。
+        return first_day > start.date()
 
     @classmethod
     def _minute_cache_covers_closed_session(

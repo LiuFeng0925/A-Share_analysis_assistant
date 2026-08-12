@@ -1241,11 +1241,14 @@ async def test_market_indicator_submission_batches_with_cursor_and_retries_stale
     service = IndicatorService(repository, market_batch_size=1)
     calls: list[tuple[str, int, RefreshPriority]] = []
 
-    async def record_request(stock, now, key, source_bar_version, priority):
-        calls.append((stock.code, source_bar_version, priority))
-        return True
+    async def record_targets(targets, now, *, market_open):
+        calls.extend(
+            (stock.code, source_bar_version, RefreshPriority.MARKET_INDICATOR)
+            for stock, _key, source_bar_version in targets
+        )
+        return len(targets)
 
-    monkeypatch.setattr(service, "request_bundle_refresh", record_request)
+    monkeypatch.setattr(service, "queue_market_indicator_refreshes", record_targets)
 
     await service.submit_market_indicator_batch(now, market_open=False)
     await service.submit_market_indicator_batch(now, market_open=False)
@@ -1256,6 +1259,116 @@ async def test_market_indicator_submission_batches_with_cursor_and_retries_stale
         ("000001", 1, RefreshPriority.MARKET_INDICATOR),
         ("600519", 1, RefreshPriority.MARKET_INDICATOR),
     ]
+
+
+async def test_market_indicator_pump_continues_batches_and_allows_active_detail_to_cut_in(
+    repository, monkeypatch
+):
+    now = datetime(2026, 7, 11, 15, 30, tzinfo=TZ)
+    stocks = [
+        Stock("600519", Market.SH, "贵州茅台"),
+        Stock("000001", Market.SZ, "平安银行"),
+        Stock("000002", Market.SZ, "万科A"),
+        Stock("601398", Market.SH, "工商银行"),
+    ]
+    repository.upsert_stocks(stocks)
+    keys = []
+    for stock in stocks:
+        key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+        keys.append(key)
+        repository.commit_bars(
+            key,
+            [replace(daily_bar(0, 10.0), market=stock.market, code=stock.code)],
+            now,
+        )
+    coordinator = RefreshCoordinator(worker_count=1)
+    await coordinator.start()
+    service = IndicatorService(
+        repository,
+        coordinator=coordinator,
+        market_batch_size=1,
+    )
+    first_market_started = asyncio.Event()
+    release_first_market = asyncio.Event()
+    order: list[str] = []
+    attempts: dict[str, int] = {}
+
+    async def controlled_refresh(stock, refresh_now, key, source_bar_version):
+        attempts[stock.code] = attempts.get(stock.code, 0) + 1
+        order.append(stock.code)
+        if stock.code == "600519" and attempts[stock.code] == 1:
+            first_market_started.set()
+            await release_first_market.wait()
+        if stock.code == "000001" and attempts[stock.code] == 1:
+            raise RuntimeError("模拟首轮指标失败")
+
+    monkeypatch.setattr(service, "refresh_bundle", controlled_refresh)
+
+    await service.queue_market_indicator_refreshes(
+        [(stocks[index], keys[index], 1) for index in range(3)],
+        now,
+        market_open=False,
+    )
+    await asyncio.wait_for(first_market_started.wait(), timeout=1)
+    active_submitted = await service.request_bundle_refresh(
+        stocks[3],
+        now,
+        keys[3],
+        1,
+        RefreshPriority.ACTIVE_DETAIL,
+    )
+    heartbeat = asyncio.Event()
+    asyncio.get_running_loop().call_soon(heartbeat.set)
+    await asyncio.wait_for(heartbeat.wait(), timeout=1)
+    release_first_market.set()
+
+    await asyncio.wait_for(service.wait_market_indicator_idle(), timeout=2)
+    await coordinator.join()
+    await service.close()
+    await coordinator.close()
+
+    assert active_submitted is True
+    assert order[0] == "600519"
+    assert order[1] == "601398"
+    assert set(order) == {"600519", "000001", "000002", "601398"}
+    assert attempts["000001"] == 2
+    assert service.market_cursor == 0
+
+
+async def test_market_indicator_pump_stops_cleanly_on_service_close(
+    repository, monkeypatch
+):
+    now = datetime(2026, 7, 11, 15, 30, tzinfo=TZ)
+    stock = Stock("600519", Market.SH, "贵州茅台")
+    repository.upsert_stocks([stock])
+    key = BarSeriesKey(stock.market, stock.code, "1d", "qfq")
+    repository.commit_bars(key, [daily_bar(0, 10.0)], now)
+    coordinator = RefreshCoordinator(worker_count=1)
+    await coordinator.start()
+    service = IndicatorService(repository, coordinator=coordinator)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def wait_forever(stock, refresh_now, key, source_bar_version):
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(service, "refresh_bundle", wait_forever)
+    await service.queue_market_indicator_refreshes(
+        [(stock, key, 1)],
+        now,
+        market_open=False,
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    await asyncio.wait_for(service.close(), timeout=1)
+    release.set()
+    await coordinator.close()
+
+    assert service._market_pump_task is not None
+    assert service._market_pump_task.done()
+    assert not service._market_queue
+    assert not service._market_targets
 
 
 async def test_indicator_service_get_stock_macd_does_not_refresh_for_algorithm_version(

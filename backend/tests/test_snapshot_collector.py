@@ -173,12 +173,22 @@ async def test_snapshot_activity_updater_only_updates_recent_supported_series(
     class RecordingIndicatorService:
         def __init__(self):
             self.calls = []
+            self.market_calls = []
 
         async def request_bundle_refresh(
             self, stock, now, key, source_bar_version, priority
         ):
             self.calls.append((stock.code, now, key, source_bar_version, priority))
             return True
+
+        async def queue_market_indicator_refreshes(
+            self, targets, now, *, market_open
+        ):
+            self.market_calls.extend(
+                (stock.code, now, key, version, market_open)
+                for stock, key, version in targets
+            )
+            return len(targets)
 
     indicator_service = RecordingIndicatorService()
     updater = collector_module.ActiveSnapshotUpdater(
@@ -195,8 +205,91 @@ async def test_snapshot_activity_updater_only_updates_recent_supported_series(
     } == {key: 1 for key in active_keys}
     assert repository.get_bar_series_state(expired) is None
     assert repository.get_bar_series_state(weekly) is None
-    assert {call[2] for call in indicator_service.calls} == set(active_keys)
+    assert {call[2] for call in indicator_service.calls} == {
+        key for key in active_keys if key.period != "1d"
+    }
     assert all(call[4] is RefreshPriority.ACTIVE_DETAIL for call in indicator_service.calls)
+    assert {call[2] for call in indicator_service.market_calls} == {
+        BarSeriesKey(quote.market, quote.code, "1d", "qfq") for quote in quotes
+    }
+
+
+async def test_snapshot_updater_updates_daily_bars_for_whole_market_without_active_touch(
+    repository, fake_source
+):
+    repository.upsert_stocks(fake_source.stock_rows)
+    first_time = datetime(2026, 8, 4, 10, 31, tzinfo=TZ)
+    second_time = first_time + timedelta(minutes=1)
+    first_quotes = [
+        replace(row, captured_at=first_time) for row in fake_source.snapshot_rows
+    ]
+    changed_quotes = [
+        replace(
+            row,
+            captured_at=second_time,
+            latest_price=(row.latest_price or 0) + 1,
+            high_price=max(row.high_price or 0, (row.latest_price or 0) + 1),
+            volume=(row.volume or 0) + 100,
+            amount=(row.amount or 0) + 1_000,
+        )
+        for row in fake_source.snapshot_rows
+    ]
+
+    class RecordingIndicatorService:
+        def __init__(self):
+            self.calls = []
+
+        async def request_bundle_refresh(
+            self, stock, now, key, source_bar_version, priority
+        ):
+            self.calls.append((stock, now, key, source_bar_version, priority))
+            return True
+
+        async def queue_market_indicator_refreshes(
+            self, targets, now, *, market_open
+        ):
+            self.calls.extend(
+                (stock, now, key, version, RefreshPriority.MARKET_INDICATOR)
+                for stock, key, version in targets
+            )
+            return len(targets)
+
+    indicator_service = RecordingIndicatorService()
+    updater = collector_module.ActiveSnapshotUpdater(
+        repository,
+        ActiveSeriesRegistry(),
+        indicator_service,
+    )
+
+    await updater(first_quotes, first_time)
+    first_versions = {
+        (quote.market, quote.code): repository.get_bar_series_state(
+            BarSeriesKey(quote.market, quote.code, "1d", "qfq")
+        ).bar_version
+        for quote in first_quotes
+    }
+    await updater(changed_quotes, second_time)
+    second_versions = {
+        (quote.market, quote.code): repository.get_bar_series_state(
+            BarSeriesKey(quote.market, quote.code, "1d", "qfq")
+        ).bar_version
+        for quote in changed_quotes
+    }
+    await updater(changed_quotes, second_time)
+    unchanged_versions = {
+        (quote.market, quote.code): repository.get_bar_series_state(
+            BarSeriesKey(quote.market, quote.code, "1d", "qfq")
+        ).bar_version
+        for quote in changed_quotes
+    }
+
+    assert first_versions == {(Market.SH, "600519"): 1, (Market.SZ, "000001"): 1}
+    assert second_versions == {(Market.SH, "600519"): 2, (Market.SZ, "000001"): 2}
+    assert unchanged_versions == second_versions
+    assert len(indicator_service.calls) == 4
+    assert all(call[2].period == "1d" for call in indicator_service.calls)
+    assert all(call[2].adjustment == "qfq" for call in indicator_service.calls)
+    assert all(call[4] is RefreshPriority.MARKET_INDICATOR for call in indicator_service.calls)
 
 
 def test_snapshot_activity_updater_recovers_baseline_for_current_bucket_only(

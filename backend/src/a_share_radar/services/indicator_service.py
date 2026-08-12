@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -106,6 +107,15 @@ class _SharedBundleRefresh:
     error: BaseException | None = None
 
 
+@dataclass(slots=True)
+class _MarketIndicatorTarget:
+    stock: Stock | StockQuoteRow
+    key: BarSeriesKey
+    source_bar_version: int
+    now: datetime
+    market_open: bool
+
+
 async def _run_repository_call[Result](
     function: Callable[..., Result], *args: object, **kwargs: object
 ) -> Result:
@@ -135,6 +145,117 @@ class IndicatorService:
         self.market_batch_size = market_batch_size
         self._market_cursor = 0
         self._bundle_refreshes: dict[BarSeriesKey, _SharedBundleRefresh] = {}
+        self._market_targets: dict[BarSeriesKey, _MarketIndicatorTarget] = {}
+        self._market_queue: deque[BarSeriesKey] = deque()
+        self._market_pump_task: asyncio.Task[None] | None = None
+        self._market_idle = asyncio.Event()
+        self._market_idle.set()
+        self._closed = False
+
+    @property
+    def market_cursor(self) -> int:
+        return self._market_cursor
+
+    async def queue_market_indicator_refreshes(
+        self,
+        targets: list[tuple[Stock | StockQuoteRow, BarSeriesKey, int]],
+        now: datetime,
+        *,
+        market_open: bool,
+    ) -> int:
+        """追加全市场日 K 指标目标，由低优先级 pump 持续追赶。"""
+        if self._closed:
+            return 0
+        added = 0
+        for stock, key, source_bar_version in targets:
+            current = self._market_targets.get(key)
+            if current is None:
+                self._market_queue.append(key)
+                added += 1
+            elif source_bar_version <= current.source_bar_version:
+                continue
+            self._market_targets[key] = _MarketIndicatorTarget(
+                stock,
+                key,
+                source_bar_version,
+                now,
+                market_open,
+            )
+        if self._market_queue:
+            self._market_idle.clear()
+            if self._market_pump_task is None or self._market_pump_task.done():
+                self._market_pump_task = asyncio.create_task(
+                    self._pump_market_indicators(),
+                    name="market-indicator-pump",
+                )
+        return added
+
+    async def _pump_market_indicators(self) -> None:
+        try:
+            while self._market_queue and not self._closed:
+                processed = 0
+                retry_keys: list[BarSeriesKey] = []
+                while (
+                    self._market_queue
+                    and processed < self.market_batch_size
+                    and not self._closed
+                ):
+                    key = self._market_queue.popleft()
+                    target = self._market_targets.get(key)
+                    if target is None:
+                        continue
+                    processed += 1
+                    try:
+                        _, shared = await self._request_bundle_refresh_shared(
+                            target.stock,
+                            target.now,
+                            target.key,
+                            target.source_bar_version,
+                            priority=RefreshPriority.MARKET_INDICATOR,
+                            market_open=target.market_open,
+                        )
+                        await self._wait_for_bundle_refresh(shared)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception(
+                            "全市场指标后台追赶失败：%s.%s",
+                            target.key.market.value,
+                            target.key.code,
+                        )
+                        retry_keys.append(key)
+                    else:
+                        latest = self._market_targets.get(key)
+                        if (
+                            latest is not None
+                            and latest.source_bar_version
+                            > target.source_bar_version
+                        ):
+                            self._market_queue.append(key)
+                        else:
+                            self._market_targets.pop(key, None)
+                    await asyncio.sleep(0)
+                self._market_queue.extend(retry_keys)
+                if retry_keys:
+                    await asyncio.sleep(0.01)
+                else:
+                    await asyncio.sleep(0)
+        finally:
+            if not self._market_queue:
+                self._market_idle.set()
+
+    async def wait_market_indicator_idle(self) -> None:
+        await self._market_idle.wait()
+
+    async def close(self) -> None:
+        self._closed = True
+        task = self._market_pump_task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._market_queue.clear()
+        self._market_targets.clear()
+        self._market_idle.set()
 
     async def get_cached_bundle(self, key: BarSeriesKey) -> IndicatorBundle | None:
         snapshot = await _run_repository_call(
@@ -712,6 +833,7 @@ class IndicatorService:
         start = self._market_cursor % len(stocks)
         scanned = 0
         submitted = 0
+        targets: list[tuple[Stock | StockQuoteRow, BarSeriesKey, int]] = []
         while scanned < len(stocks) and submitted < self.market_batch_size:
             stock = stocks[(start + scanned) % len(stocks)]
             scanned += 1
@@ -728,15 +850,14 @@ class IndicatorService:
                 and indicator_state.refresh_status is RefreshStatus.FRESH
             ):
                 continue
-            await self.request_bundle_refresh(
-                stock,
-                now,
-                key,
-                bar_state.bar_version,
-                RefreshPriority.MARKET_INDICATOR,
-            )
+            targets.append((stock, key, bar_state.bar_version))
             submitted += 1
         self._market_cursor = (start + scanned) % len(stocks)
+        await self.queue_market_indicator_refreshes(
+            targets,
+            now,
+            market_open=market_open,
+        )
         return submitted
 
     async def refresh_market_indicators(self, now: datetime, *, market_open: bool) -> None:

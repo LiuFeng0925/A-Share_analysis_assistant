@@ -192,6 +192,128 @@ async def test_request_refresh_deduplicates_and_returns_before_source_finishes(
     await service.close()
 
 
+async def test_larger_minute_range_is_not_swallowed_by_running_today_refresh(
+    repository, fake_source, monkeypatch
+):
+    source_started = asyncio.Event()
+    release_source = asyncio.Event()
+    calls = []
+    now = datetime(2026, 8, 4, 10, 31, tzinfo=TZ)
+    repository.replace_trading_days(
+        {date(2026, 7, 29), date(2026, 7, 30), date(2026, 7, 31), date(2026, 8, 4)}
+    )
+    older_bar = replace(
+        fake_source.bar_rows[0],
+        bar_time=datetime(2026, 7, 29, 10, 31, tzinfo=TZ),
+        acquired_at=now,
+    )
+    today_bar = replace(fake_source.bar_rows[0], acquired_at=now)
+
+    async def controlled_fetch(code, start, end, period, adjustment):
+        calls.append((start, end))
+        if len(calls) == 1:
+            source_started.set()
+            await release_source.wait()
+            return [today_bar]
+        return [older_bar, today_bar]
+
+    monkeypatch.setattr(fake_source, "fetch_minute_bars", controlled_fetch)
+    coordinator = RefreshCoordinator(worker_count=2)
+    await coordinator.start()
+    service = BarService(
+        fake_source,
+        repository,
+        history_days=60,
+        coordinator=coordinator,
+    )
+
+    today_submitted = await service.request_refresh(
+        Market.SH, "600519", "1m", "today", "none", now
+    )
+    await asyncio.wait_for(source_started.wait(), timeout=1)
+    five_day_submitted = await service.request_refresh(
+        Market.SH, "600519", "1m", "5d", "none", now
+    )
+    repeated_five_day = await service.request_refresh(
+        Market.SH, "600519", "1m", "5d", "none", now
+    )
+
+    assert today_submitted is True
+    assert five_day_submitted is True
+    assert repeated_five_day is False
+
+    release_source.set()
+    await coordinator.join()
+    cached = await service.read_cached_bars(
+        Market.SH, "600519", "1m", "5d", "none", now
+    )
+    await service.close()
+
+    assert len(calls) == 2
+    assert [bar.bar_time for bar in cached.bars] == [
+        older_bar.bar_time,
+        today_bar.bar_time,
+    ]
+
+
+async def test_running_five_day_refresh_does_not_swallow_today_request(
+    repository, fake_source, monkeypatch
+):
+    source_started = asyncio.Event()
+    release_source = asyncio.Event()
+    calls = []
+    now = datetime(2026, 8, 4, 10, 31, tzinfo=TZ)
+    repository.replace_trading_days(
+        {date(2026, 7, 29), date(2026, 7, 30), date(2026, 7, 31), date(2026, 8, 4)}
+    )
+    older_bar = replace(
+        fake_source.bar_rows[0],
+        bar_time=datetime(2026, 7, 29, 10, 31, tzinfo=TZ),
+        acquired_at=now,
+    )
+    today_bar = replace(fake_source.bar_rows[0], acquired_at=now)
+
+    async def controlled_fetch(code, start, end, period, adjustment):
+        calls.append((start, end))
+        if len(calls) == 1:
+            source_started.set()
+            await release_source.wait()
+        return [older_bar, today_bar]
+
+    monkeypatch.setattr(fake_source, "fetch_minute_bars", controlled_fetch)
+    coordinator = RefreshCoordinator(worker_count=2)
+    await coordinator.start()
+    service = BarService(
+        fake_source,
+        repository,
+        history_days=60,
+        coordinator=coordinator,
+    )
+
+    five_day_submitted = await service.request_refresh(
+        Market.SH, "600519", "1m", "5d", "none", now
+    )
+    await asyncio.wait_for(source_started.wait(), timeout=1)
+    today_submitted = await service.request_refresh(
+        Market.SH, "600519", "1m", "today", "none", now
+    )
+
+    release_source.set()
+    await coordinator.join()
+    cached = await service.read_cached_bars(
+        Market.SH, "600519", "1m", "5d", "none", now
+    )
+    await service.close()
+
+    assert five_day_submitted is True
+    assert today_submitted is True
+    assert len(calls) == 1
+    assert [bar.bar_time for bar in cached.bars] == [
+        older_bar.bar_time,
+        today_bar.bar_time,
+    ]
+
+
 def test_dynamic_bar_range_uses_sixty_second_freshness(repository, fake_source):
     service = BarService(
         fake_source,

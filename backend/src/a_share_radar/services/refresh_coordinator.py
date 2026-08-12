@@ -17,6 +17,7 @@ class RefreshKey:
     code: str
     period: str
     adjustment: str
+    range_name: str = ""
 
 
 @dataclass(slots=True)

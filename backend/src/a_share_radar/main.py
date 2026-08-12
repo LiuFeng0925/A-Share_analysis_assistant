@@ -413,25 +413,29 @@ def create_app(
                     await shutdown_scheduler(scheduler)
             finally:
                 try:
-                    await refresh_coordinator.close()
+                    if indicator_service is not None:
+                        await indicator_service.close()
                 finally:
                     try:
-                        waiters = [
-                            task
-                            for task in (initial_snapshot_task, history_task)
-                            if task is not None
-                        ]
-                        if waiters:
-                            await asyncio.gather(*waiters, return_exceptions=True)
+                        await refresh_coordinator.close()
                     finally:
-                        if database is None:
-                            try:
-                                if bar_service is not None:
-                                    await bar_service.close()
-                            finally:
-                                resolved_database.close()
-                        elif bar_service is not None:
-                            await bar_service.close()
+                        try:
+                            waiters = [
+                                task
+                                for task in (initial_snapshot_task, history_task)
+                                if task is not None
+                            ]
+                            if waiters:
+                                await asyncio.gather(*waiters, return_exceptions=True)
+                        finally:
+                            if database is None:
+                                try:
+                                    if bar_service is not None:
+                                        await bar_service.close()
+                                finally:
+                                    resolved_database.close()
+                            elif bar_service is not None:
+                                await bar_service.close()
 
     app = FastAPI(title="A 股雷达", version="0.1.0", lifespan=lifespan)
     app.add_middleware(

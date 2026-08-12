@@ -935,6 +935,42 @@ class MarketRepository:
             state,
         )
 
+    def get_bar_series_snapshots(
+        self,
+        keys: Sequence[BarSeriesKey],
+        start: datetime,
+        end: datetime,
+    ) -> dict[BarSeriesKey, BarSeriesSnapshot]:
+        """在一个短读事务中取得多个 K 线序列的当前柱与版本。"""
+        snapshots: dict[BarSeriesKey, BarSeriesSnapshot] = {}
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                for key in keys:
+                    rows = connection.execute(
+                        """
+                        SELECT code, market, period, adjustment,
+                               CAST(bar_time AS VARCHAR), open_price, high_price,
+                               low_price, close_price, volume, amount, source,
+                               is_complete, CAST(acquired_at AS VARCHAR), quality_status
+                        FROM bar_hot
+                        WHERE market = ? AND code = ? AND period = ?
+                          AND adjustment = ? AND bar_time BETWEEN ? AND ?
+                        ORDER BY bar_time ASC
+                        """,
+                        (*self._key_values(key), start, end),
+                    ).fetchall()
+                    snapshots[key] = BarSeriesSnapshot(
+                        tuple(self._bar_from_row(row) for row in rows),
+                        self._load_bar_series_state(connection, key),
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return snapshots
+
     def mark_bar_refreshing(self, key: BarSeriesKey, at: datetime) -> BarSeriesState:
         del at
         with self.database.lock:
@@ -1004,6 +1040,33 @@ class MarketRepository:
                 raise
         assert state is not None
         return state
+
+    def commit_bar_batches(
+        self,
+        batches: Sequence[tuple[BarSeriesKey, Sequence[Bar], datetime]],
+    ) -> dict[BarSeriesKey, BarSeriesState]:
+        """在一个有界短事务中提交多个小 K 线序列。"""
+        prepared = [
+            (key, self._serialize_bar_commit(key, bars), refreshed_at)
+            for key, bars, refreshed_at in batches
+        ]
+        states: dict[BarSeriesKey, BarSeriesState] = {}
+        with self.database.lock:
+            connection = self.database.connection
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                for key, serialized, refreshed_at in prepared:
+                    states[key] = self._commit_serialized_bars(
+                        connection,
+                        key,
+                        serialized,
+                        refreshed_at,
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return states
 
     def _commit_serialized_bars(
         self,

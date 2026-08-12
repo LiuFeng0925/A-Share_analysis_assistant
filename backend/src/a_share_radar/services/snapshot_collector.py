@@ -40,6 +40,7 @@ class ActiveSnapshotUpdater:
     """把已入库的全市场快照合并到近期活跃的动态 K 线。"""
 
     SUPPORTED_PERIODS = frozenset({"1m", "5m", "15m", "30m", "60m", "1d"})
+    DAILY_BATCH_SIZE = 100
 
     def __init__(
         self,
@@ -61,6 +62,8 @@ class ActiveSnapshotUpdater:
         grouped: dict[tuple, list[BarSeriesKey]] = {}
         for key in self.active_series.list_active(market_time):
             if key.period not in self.SUPPORTED_PERIODS:
+                continue
+            if key.period == "1d":
                 continue
             if (key.market, key.code) not in quote_by_stock:
                 continue
@@ -91,6 +94,69 @@ class ActiveSnapshotUpdater:
                     state.bar_version,
                     RefreshPriority.ACTIVE_DETAIL,
                 )
+        await self._update_market_daily_bars(tuple(quotes), market_time)
+
+    async def _update_market_daily_bars(
+        self,
+        quotes: tuple[QuoteSnapshot, ...],
+        market_time: datetime,
+    ) -> None:
+        day_start = market_time.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = market_time.replace(
+            hour=23, minute=59, second=59, microsecond=999999
+        )
+        for offset in range(0, len(quotes), self.DAILY_BATCH_SIZE):
+            quote_batch = quotes[offset : offset + self.DAILY_BATCH_SIZE]
+            keys = tuple(
+                BarSeriesKey(quote.market, quote.code, "1d", "qfq")
+                for quote in quote_batch
+            )
+            snapshots = await self._run_blocking(
+                self.repository.get_bar_series_snapshots,
+                keys,
+                day_start,
+                day_end,
+            )
+            prepared: list[tuple[BarSeriesKey, list[Bar], datetime]] = []
+            previous_versions: dict[BarSeriesKey, int] = {}
+            stocks: dict[BarSeriesKey, Stock] = {}
+            for key, quote in zip(keys, quote_batch, strict=True):
+                snapshot = snapshots[key]
+                previous = snapshot.bars[-1] if snapshot.bars else None
+                update = merge_snapshot_bar(
+                    previous,
+                    quote,
+                    period="1d",
+                    adjustment="qfq",
+                    baseline=None,
+                )
+                if update is None:
+                    continue
+                previous_versions[key] = (
+                    snapshot.state.bar_version if snapshot.state is not None else 0
+                )
+                stocks[key] = Stock(quote.code, quote.market, quote.name)
+                prepared.append((key, [update.bar], market_time))
+            if not prepared:
+                continue
+            states = await self._run_blocking(
+                self.repository.commit_bar_batches,
+                prepared,
+            )
+            indicator_targets = []
+            for key, state in states.items():
+                if state.bar_version <= previous_versions[key]:
+                    continue
+                indicator_targets.append(
+                    (stocks[key], key, state.bar_version)
+                )
+            if indicator_targets:
+                await self.indicator_service.queue_market_indicator_refreshes(
+                    indicator_targets,
+                    market_time,
+                    market_open=True,
+                )
+            await asyncio.sleep(0)
 
     async def _prepare_update(
         self,
