@@ -83,6 +83,7 @@ class BarFetchBatch:
     quality_status: QualityStatus
     raw_row_count: int
     invalid_row_count: int
+    invalid_bar_times: tuple[datetime, ...] = ()
 
     @property
     def valid_row_count(self) -> int:

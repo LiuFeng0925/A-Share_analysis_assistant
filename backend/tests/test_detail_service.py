@@ -121,6 +121,7 @@ class FakeRepository:
         self.indicator_state: IndicatorBundleState | None = None
         self.next_state: BarSeriesState | None = None
         self.state_reads = 0
+        self.requires_replace_all = False
 
     def get_stock(self, market: Market, code: str) -> StockQuoteRow | None:
         assert (market, code) == (Market.SH, "600519")
@@ -138,6 +139,10 @@ class FakeRepository:
         assert start <= end
         self.change_calls += 1
         return [item for item in self.changes if start <= item.bar_time <= end]
+
+    def bar_updates_require_replace_all(self, key, version):
+        assert key == KEY
+        return self.requires_replace_all
 
     def get_indicator_bundle_state(self, key):
         assert key == KEY
@@ -439,6 +444,28 @@ async def test_updates_replace_all_when_version_contains_change_outside_current_
         replace(bar(0), bar_time=datetime(2026, 1, 5, 15, 0, tzinfo=TZ)),
         bar(30, is_complete=False),
     ]
+
+    result = await service.get_updates(
+        Market.SH,
+        "600519",
+        "30m",
+        "60d",
+        "qfq",
+        NOW,
+        quote_version=NOW.isoformat(),
+        bar_version=7,
+        indicator_version=4,
+    )
+
+    assert result.bars is not None
+    assert result.bars.replace_all is True
+    assert result.bars.upsert == bars.cached.bars
+
+
+async def test_updates_replace_all_when_repository_removed_legacy_period_key():
+    service, repository, bars, _, _ = make_service(state=bar_state(8))
+    repository.changes = [bar(30, is_complete=False)]
+    repository.requires_replace_all = True
 
     result = await service.get_updates(
         Market.SH,

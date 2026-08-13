@@ -275,6 +275,12 @@ class DetailService:
         if client_version <= 0 or client_version > state.bar_version:
             return await self._replace_all_bars(key, range_name, now)
 
+        requires_replace_all = await _repository_call(
+            self.repository.bar_updates_require_replace_all, key, client_version
+        )
+        if requires_replace_all:
+            return await self._replace_all_bars(key, range_name, now)
+
         start, end = BarService._range(now, range_name)
         storage_end = BarService._storage_end(key.period, end)
         trace_start, _ = BarService._range(now, "all")

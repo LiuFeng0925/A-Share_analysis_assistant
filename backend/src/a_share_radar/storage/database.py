@@ -75,6 +75,15 @@ CREATE TABLE IF NOT EXISTS bar_series_state (
   PRIMARY KEY (market, code, period, adjustment)
 );
 
+CREATE TABLE IF NOT EXISTS bar_replace_all_version (
+  market VARCHAR NOT NULL,
+  code VARCHAR NOT NULL,
+  period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
+  replace_all_version BIGINT NOT NULL,
+  PRIMARY KEY (market, code, period, adjustment)
+);
+
 CREATE TABLE IF NOT EXISTS indicator_bundle_state (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
@@ -484,6 +493,16 @@ MIGRATION_SQL = (
       calculated_at TIMESTAMPTZ,
       refresh_status VARCHAR NOT NULL DEFAULT 'preparing',
       last_error VARCHAR,
+      PRIMARY KEY (market, code, period, adjustment)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS bar_replace_all_version (
+      market VARCHAR NOT NULL,
+      code VARCHAR NOT NULL,
+      period VARCHAR NOT NULL,
+      adjustment VARCHAR NOT NULL,
+      replace_all_version BIGINT NOT NULL,
       PRIMARY KEY (market, code, period, adjustment)
     )
     """,

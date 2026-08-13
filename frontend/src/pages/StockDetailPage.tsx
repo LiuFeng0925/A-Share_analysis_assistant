@@ -1106,14 +1106,21 @@ export function StockDetailPage() {
     return merged;
   }, [synchronizeQuote]);
 
-  const promotePeriod = useCallback((option: PeriodOption, key: string) => {
+  const promotePeriod = useCallback((
+    option: PeriodOption,
+    key: string,
+    upstreamSignal?: AbortSignal,
+  ) => {
     if (!market || !code) return Promise.resolve();
     const currentInflight = detailUpdateInflightRef.current.get(key);
     if (currentInflight) return currentInflight.promise;
     const cached = detailCacheRef.current.get(key);
     if (!cached) return Promise.resolve();
+    if (upstreamSignal?.aborted) return Promise.resolve();
     const generation = routeGenerationRef.current;
     const controller = new AbortController();
+    const relayAbort = () => controller.abort();
+    upstreamSignal?.addEventListener("abort", relayAbort, { once: true });
     const promise = marketApi.getStockDetailUpdates({
       market,
       code,
@@ -1125,6 +1132,7 @@ export function StockDetailPage() {
       const previous = detailCacheRef.current.get(key)?.snapshot;
       const merged = mergeUpdateIntoCache(key, update);
       if (selectedBarsKeyRef.current === key) {
+        setBarsRefreshError((current) => current?.key === key ? null : current);
         if (merged && merged !== previous) applyDetailSnapshot(key, merged);
       }
     }).catch((error) => {
@@ -1134,6 +1142,7 @@ export function StockDetailPage() {
         message: `自动刷新失败：${error instanceof Error ? error.message : "未知错误"}`,
       });
     }).finally(() => {
+      upstreamSignal?.removeEventListener("abort", relayAbort);
       const entry = detailUpdateInflightRef.current.get(key);
       if (entry?.promise === promise) detailUpdateInflightRef.current.delete(key);
     });
@@ -1319,37 +1328,28 @@ export function StockDetailPage() {
     if (!market || !code) return;
     const key = selectedBarsKeyRef.current;
     if (!key) return;
-    const generation = routeGenerationRef.current;
-    const cached = detailCacheRef.current.get(key);
-    if (!cached) return;
     const option = PERIODS.find((candidate) => periodKey(market, code, candidate) === key);
     if (!option) return;
-    try {
-      const update = await marketApi.getStockDetailUpdates({
-        market,
-        code,
-        period: option.period,
-        range: option.range,
-        adjustment: option.adjustment,
-      }, cached.snapshot.versions, { signal });
-      if (!mounted.current || generation !== routeGenerationRef.current) return;
-      const previous = detailCacheRef.current.get(key)?.snapshot;
-      const merged = mergeUpdateIntoCache(key, update);
-      if (selectedBarsKeyRef.current === key) {
-        setBarsRefreshError((current) => current?.key === key ? null : current);
-        if (merged && merged !== previous) applyDetailSnapshot(key, merged);
-      }
-    } catch (error) {
-      if (isAbortError(error) || !mounted.current || selectedBarsKeyRef.current !== key) return;
-      setBarsRefreshError({
-        key,
-        message: `自动刷新失败：${error instanceof Error ? error.message : "未知错误"}`,
-      });
-    }
-  }, [applyDetailSnapshot, code, market, mergeUpdateIntoCache]);
+    await promotePeriod(option, key, signal);
+  }, [code, market, promotePeriod]);
+
+  const selectedPeriodIsPreparing = Boolean(
+    detailSnapshot
+    && displayedBarsKey === selectedBarsKey
+    && detailSnapshot.bars.items.length === 0
+    && (
+      detailSnapshot.status.bars === "preparing"
+      || detailSnapshot.status.bars === "refreshing"
+    ),
+  );
+
+  usePolling(pollDetail, 1_000, {
+    enabled: Boolean(market && code && selectedPeriodIsPreparing),
+    immediate: true,
+  });
 
   usePolling(pollDetail, 60_000, {
-    enabled: Boolean(market && code),
+    enabled: Boolean(market && code && !selectedPeriodIsPreparing),
     immediate: false,
   });
 

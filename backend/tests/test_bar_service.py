@@ -1353,6 +1353,59 @@ async def test_minute_source_failure_without_cache_returns_empty_bars(repository
     assert audits == [("failed", "error", 0)]
 
 
+def test_history_range_keeps_period_bar_when_its_period_overlaps_request(fake_source):
+    weekly_bar = replace(
+        fake_source.bar_rows[0],
+        period="1w",
+        bar_time=datetime(2026, 8, 7, 15, 0, tzinfo=TZ),
+    )
+
+    selected = BarService._bars_in_requested_range(
+        "history",
+        [weekly_bar],
+        date(2026, 8, 3),
+        date(2026, 8, 6),
+    )
+
+    assert selected == [weekly_bar]
+
+
+async def test_period_ingestion_audit_keeps_daily_provider_raw_row_count(
+    repository, fake_source, monkeypatch
+):
+    weekly_bar = replace(
+        fake_source.bar_rows[0],
+        period="1w",
+        bar_time=datetime(2026, 8, 7, 15, 0, tzinfo=TZ),
+    )
+
+    async def fetch_period(*args, **kwargs):
+        return BarFetchBatch(
+            bars=(weekly_bar,),
+            acquired_at=weekly_bar.acquired_at,
+            source="fixture-daily-aggregate",
+            quality_status=QualityStatus.OK,
+            raw_row_count=5,
+            invalid_row_count=0,
+        )
+
+    monkeypatch.setattr(fake_source, "fetch_daily_bars", fetch_period)
+    service = BarService(fake_source, repository, history_days=60)
+
+    await service._fetch_daily_provider(
+        Market.SH,
+        "600519",
+        date(2026, 8, 3),
+        date(2026, 8, 7),
+        "1w",
+        "none",
+    )
+
+    audit = repository.latest_bar_ingestion(Market.SH, "600519", "1w", "none")
+    assert audit is not None
+    assert audit.raw_row_count == 5
+
+
 async def test_daily_query_fills_lagged_today_bar_from_latest_quote(repository, fake_source):
     quote_time = datetime(2026, 8, 7, 15, 56, tzinfo=TZ)
     repository.commit_snapshot_success(

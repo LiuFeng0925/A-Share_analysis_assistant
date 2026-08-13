@@ -1127,7 +1127,7 @@ class BarService:
             acquired_at=batch.acquired_at,
             source=batch.source,
             market_time=market_time,
-            raw_row_count=len(bars) + batch.invalid_row_count,
+            raw_row_count=batch.raw_row_count,
             valid_row_count=len(bars),
             invalid_row_count=batch.invalid_row_count,
             status="success",
@@ -1377,8 +1377,9 @@ class BarService:
             raise ValueError("K 线范围时间必须包含时区")
         return value.astimezone(SHANGHAI)
 
-    @staticmethod
+    @classmethod
     def _bars_in_requested_range(
+        cls,
         kind: str,
         bars: list[Bar],
         start: RangeValue,
@@ -1387,7 +1388,15 @@ class BarService:
         if kind == "history":
             if isinstance(start, datetime) or isinstance(end, datetime):
                 raise TypeError("历史 K 线范围必须使用日期")
-            return [bar for bar in bars if start <= bar.bar_time.date() <= end]
+            return [
+                bar
+                for bar in bars
+                if (
+                    (coverage := cls._history_bar_coverage(bar.period, bar))[0]
+                    <= end
+                    and coverage[1] >= start
+                )
+            ]
         if not isinstance(start, datetime) or not isinstance(end, datetime):
             raise TypeError("分钟 K 线范围必须使用时间")
         return [bar for bar in bars if start <= bar.bar_time <= end]

@@ -27,7 +27,27 @@ async def test_minute_provider_timeout_falls_back_to_next_source(monkeypatch):
         await asyncio.Event().wait()
 
     async def succeeds(*args, **kwargs):
-        return BarFetchBatch((), datetime.now(TZ), "备用源", QualityStatus.OK, 0, 0)
+        bars = AkshareSource.normalize_minute_bars(
+            "600519",
+            pd.DataFrame(
+                [
+                    {
+                        "day": "2026-08-04 10:30:00",
+                        "open": 10.0,
+                        "high": 10.2,
+                        "low": 9.9,
+                        "close": 10.1,
+                        "volume": 1000,
+                        "amount": 10_100.0,
+                    }
+                ]
+            ),
+            "5m",
+            "none",
+            acquired_at=datetime(2026, 8, 4, 10, 31, tzinfo=TZ),
+            volume_is_lots=False,
+        )
+        return BarFetchBatch(tuple(bars), datetime.now(TZ), "备用源", QualityStatus.OK, 1, 0)
 
     monkeypatch.setattr(source, "_fetch_sina_minute_bars", hangs)
     monkeypatch.setattr(source, "_fetch_tencent_minute_bars", succeeds)
@@ -42,6 +62,61 @@ async def test_minute_provider_timeout_falls_back_to_next_source(monkeypatch):
 
     assert first_started.is_set()
     assert batch.source == "备用源"
+
+
+async def test_minute_empty_batch_falls_back_to_next_source(monkeypatch):
+    source = AkshareSource()
+    calls: list[str] = []
+
+    async def empty(*args, **kwargs):
+        calls.append("sina")
+        return BarFetchBatch((), datetime.now(TZ), "新浪", QualityStatus.OK, 0, 0)
+
+    async def succeeds(*args, **kwargs):
+        calls.append("tencent")
+        return BarFetchBatch(
+            (
+                source.normalize_minute_bars(
+                    "600519",
+                    pd.DataFrame(
+                        [
+                            {
+                                "day": "2026-08-04 10:30:00",
+                                "open": 10.0,
+                                "high": 10.2,
+                                "low": 9.9,
+                                "close": 10.1,
+                                "volume": 1000,
+                                "amount": 10_100.0,
+                            }
+                        ]
+                    ),
+                    "15m",
+                    "none",
+                    acquired_at=datetime(2026, 8, 4, 10, 31, tzinfo=TZ),
+                    volume_is_lots=False,
+                )[0],
+            ),
+            datetime.now(TZ),
+            "腾讯",
+            QualityStatus.OK,
+            1,
+            0,
+        )
+
+    monkeypatch.setattr(source, "_fetch_sina_minute_bars", empty)
+    monkeypatch.setattr(source, "_fetch_tencent_minute_bars", succeeds)
+
+    batch = await source.fetch_minute_bars(
+        "600519",
+        datetime(2026, 8, 4, 9, 30, tzinfo=TZ),
+        datetime(2026, 8, 4, 10, 30, tzinfo=TZ),
+        "15m",
+        "none",
+    )
+
+    assert calls == ["sina", "tencent"]
+    assert len(batch.bars) == 1
 
 
 async def test_minute_fallback_chain_has_independent_total_timeout(monkeypatch):
@@ -163,9 +238,13 @@ async def test_weekly_and_monthly_provider_chain_timeout_is_bounded(
         provider_chain_timeout_seconds=0.01,
     )
 
+    async def fail_tencent(*args, **kwargs):
+        raise ValueError("腾讯源临时失败")
+
     async def hangs(*args, **kwargs):
         await asyncio.Event().wait()
 
+    monkeypatch.setattr(source, "_fetch_tencent_daily_bars", fail_tencent)
     monkeypatch.setattr(source, "_fetch_eastmoney_daily_bars", hangs)
 
     with pytest.raises(TimeoutError, match="日 K 备用链超时"):
@@ -330,10 +409,194 @@ async def test_fetch_daily_bars_uses_tencent_daily_source(monkeypatch):
     )
 
     assert [name for name, _ in calls] == ["tencent"]
+    assert calls[0][1]["timeout"] == 8.0
     assert batch.source == "akshare-tencent"
     assert batch.bars[0].bar_time.date() == date(2026, 8, 6)
     assert batch.bars[0].volume == 88_290_100
     assert batch.bars[0].amount == 3_721_211_700.0
+
+
+@pytest.mark.parametrize(
+    ("period", "expected_count", "expected_provider_start"),
+    [("1w", 2, "20260803"), ("1mo", 1, "20260801")],
+)
+async def test_weekly_and_monthly_bars_are_aggregated_from_tencent_daily_rows(
+    monkeypatch, period, expected_count, expected_provider_start
+):
+    frame = pd.DataFrame(
+        [
+            {
+                "date": "2026-08-06",
+                "open": 10.0,
+                "close": 10.5,
+                "high": 10.8,
+                "low": 9.8,
+                "volume": 1000,
+                "amount": 10_300.0,
+            },
+            {
+                "date": "2026-08-07",
+                "open": 10.5,
+                "close": 11.0,
+                "high": 11.2,
+                "low": 10.4,
+                "volume": 2000,
+                "amount": 21_600.0,
+            },
+            {
+                "date": "2026-08-10",
+                "open": 11.1,
+                "close": 11.4,
+                "high": 11.6,
+                "low": 10.9,
+                "volume": 3000,
+                "amount": 33_900.0,
+            },
+        ]
+    )
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def fetch_tencent(**kwargs):
+        calls.append(("tencent", kwargs))
+        return frame
+
+    def fail_eastmoney(**kwargs):
+        calls.append(("eastmoney", kwargs))
+        raise AssertionError("周/月 K 应由腾讯日 K 聚合，不应调用独立周期接口")
+
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", fetch_tencent)
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist", fail_eastmoney)
+
+    batch = await AkshareSource().fetch_daily_bars(
+        "603198", date(2026, 8, 6), date(2026, 8, 13), period, "qfq"
+    )
+
+    assert [name for name, _ in calls] == ["tencent"]
+    assert calls[0][1]["start_date"] == expected_provider_start
+    assert len(batch.bars) == expected_count
+    assert all(bar.period == period for bar in batch.bars)
+    assert batch.bars[0].open_price == 10.0
+    assert batch.bars[0].low_price == 9.8
+    if period == "1w":
+        assert batch.bars[0].high_price == 11.2
+        assert batch.bars[0].close_price == 11.0
+        assert batch.bars[0].volume == 3000
+        assert batch.bars[1].close_price == 11.4
+    else:
+        assert batch.bars[0].high_price == 11.6
+        assert batch.bars[0].close_price == 11.4
+        assert batch.bars[0].volume == 6000
+
+
+async def test_weekly_bar_falls_back_to_eastmoney_daily_rows(monkeypatch):
+    frame = pd.DataFrame(
+        [
+            {
+                "日期": "2026-08-10",
+                "开盘": 12.0,
+                "收盘": 12.4,
+                "最高": 12.6,
+                "最低": 11.8,
+                "成交量": 100,
+                "成交额": 123_000.0,
+            }
+        ]
+    )
+    eastmoney_periods: list[str] = []
+
+    def fail_tencent(**kwargs):
+        raise requests.ConnectionError("腾讯临时断连")
+
+    def fetch_eastmoney(**kwargs):
+        eastmoney_periods.append(str(kwargs["period"]))
+        return frame
+
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", fail_tencent)
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist", fetch_eastmoney)
+
+    batch = await AkshareSource().fetch_daily_bars(
+        "603198", date(2026, 8, 1), date(2026, 8, 13), "1w", "qfq"
+    )
+
+    assert eastmoney_periods == ["daily"]
+    assert len(batch.bars) == 1
+    assert batch.bars[0].period == "1w"
+
+
+@pytest.mark.parametrize(
+    ("period", "requested_end", "expected_provider_end", "expected_bar_date"),
+    [
+        ("1w", date(2026, 8, 6), "20260809", date(2026, 8, 3)),
+        ("1mo", date(2026, 8, 13), "20260831", date(2026, 8, 1)),
+    ],
+)
+async def test_period_aggregation_fetches_through_the_period_end(
+    monkeypatch, period, requested_end, expected_provider_end, expected_bar_date
+):
+    calls: list[dict[str, object]] = []
+
+    def fetch_tencent(**kwargs):
+        calls.append(kwargs)
+        return pd.DataFrame(
+            [
+                {
+                    "date": "2026-08-07" if period == "1w" else "2026-08-31",
+                    "open": 10.0,
+                    "close": 10.5,
+                    "high": 10.8,
+                    "low": 9.8,
+                    "volume": 1000,
+                    "amount": 10_300.0,
+                }
+            ]
+        )
+
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", fetch_tencent)
+
+    batch = await AkshareSource().fetch_daily_bars(
+        "603198", date(2026, 8, 3), requested_end, period, "qfq"
+    )
+
+    assert calls[0]["end_date"] == expected_provider_end
+    assert batch.bars[0].bar_time.date() == expected_bar_date
+
+
+@pytest.mark.parametrize("tencent_rows", [[], [{"date": "2026-08-10", "open": 0}]])
+async def test_weekly_bar_falls_back_when_tencent_daily_rows_are_empty_or_invalid(
+    monkeypatch, tencent_rows
+):
+    calls: list[str] = []
+
+    def fetch_tencent(**kwargs):
+        calls.append("tencent")
+        return pd.DataFrame(tencent_rows)
+
+    def fetch_eastmoney(**kwargs):
+        calls.append("eastmoney")
+        return pd.DataFrame(
+            [
+                {
+                    "日期": "2026-08-10",
+                    "开盘": 12.0,
+                    "收盘": 12.4,
+                    "最高": 12.6,
+                    "最低": 11.8,
+                    "成交量": 100,
+                    "成交额": 123_000.0,
+                }
+            ]
+        )
+
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", fetch_tencent)
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist", fetch_eastmoney)
+
+    batch = await AkshareSource().fetch_daily_bars(
+        "603198", date(2026, 8, 1), date(2026, 8, 13), "1w", "qfq"
+    )
+
+    assert calls == ["tencent", "eastmoney"]
+    assert len(batch.bars) == 1
+    assert batch.source == "akshare-eastmoney"
 
 
 def _mixed_history_frame(
@@ -388,9 +651,16 @@ async def test_mixed_history_batch_keeps_valid_complete_bar_quality_ok(monkeypat
         ("1mo", date(2020, 1, 31), "2020-01-31", "2020-01-30"),
     ],
 )
-async def test_real_mixed_weekly_and_monthly_batches_restamp_valid_tail_as_ok(
+async def test_mixed_weekly_and_monthly_batches_keep_aggregate_partial(
     monkeypatch, period, end, valid_date, bad_date
 ):
+    monkeypatch.setattr(
+        source_module.ak,
+        "stock_zh_a_hist_tx",
+        lambda **kwargs: (_ for _ in ()).throw(
+            requests.ConnectionError("腾讯源临时失败")
+        ),
+    )
     monkeypatch.setattr(
         source_module.ak,
         "stock_zh_a_hist",
@@ -403,7 +673,98 @@ async def test_real_mixed_weekly_and_monthly_batches_restamp_valid_tail_as_ok(
     assert batch.invalid_row_count == 1
     assert len(batch.bars) == 1
     assert batch.bars[0].is_complete is True
-    assert batch.bars[0].quality_status is QualityStatus.OK
+    assert batch.bars[0].quality_status is QualityStatus.PARTIAL
+
+
+async def test_invalid_daily_row_only_marks_its_own_week_partial(monkeypatch):
+    frame = pd.DataFrame(
+        [
+            {
+                "date": "2020-01-03",
+                "open": 10.0,
+                "close": 10.2,
+                "high": 10.3,
+                "low": 9.9,
+                "volume": 100_000.0,
+                "amount": 1_020_000.0,
+            },
+            {
+                "date": "2020-01-06",
+                "open": 0,
+                "close": 10.4,
+                "high": 10.5,
+                "low": 10.1,
+                "volume": 100_000.0,
+                "amount": 1_040_000.0,
+            },
+            {
+                "date": "2020-01-07",
+                "open": 10.4,
+                "close": 10.5,
+                "high": 10.6,
+                "low": 10.2,
+                "volume": 100_000.0,
+                "amount": 1_050_000.0,
+            },
+        ]
+    )
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", lambda **kwargs: frame)
+
+    batch = await AkshareSource().fetch_daily_bars(
+        "600519", date(2019, 12, 30), date(2020, 1, 12), "1w", "qfq"
+    )
+
+    assert batch.invalid_row_count == 1
+    assert [bar.quality_status for bar in batch.bars] == [
+        QualityStatus.OK,
+        QualityStatus.PARTIAL,
+    ]
+
+
+@pytest.mark.parametrize("missing_date", [None, pd.NaT, float("nan")])
+async def test_unidentifiable_invalid_daily_date_marks_all_aggregates_partial(
+    monkeypatch, missing_date
+):
+    frame = pd.DataFrame(
+        [
+            {
+                "date": "2020-01-03",
+                "open": 10.0,
+                "close": 10.2,
+                "high": 10.3,
+                "low": 9.9,
+                "volume": 100_000.0,
+                "amount": 1_020_000.0,
+            },
+            {
+                "date": "2020-01-07",
+                "open": 10.2,
+                "close": 10.4,
+                "high": 10.5,
+                "low": 10.1,
+                "volume": 100_000.0,
+                "amount": 1_040_000.0,
+            },
+            {
+                "date": missing_date,
+                "open": 0,
+                "close": 10.4,
+                "high": 10.5,
+                "low": 10.1,
+                "volume": 100_000.0,
+                "amount": 1_040_000.0,
+            },
+        ]
+    )
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", lambda **kwargs: frame)
+
+    batch = await AkshareSource().fetch_daily_bars(
+        "600519", date(2019, 12, 30), date(2020, 1, 12), "1w", "qfq"
+    )
+
+    assert batch.invalid_row_count == 1
+    assert batch.invalid_bar_times == ()
+    assert all(bar.quality_status is QualityStatus.PARTIAL for bar in batch.bars)
 
 
 async def test_bar_service_reuses_valid_period_from_real_mixed_history_batch(

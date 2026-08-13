@@ -1,5 +1,5 @@
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -1086,6 +1086,9 @@ class MarketRepository:
         update_unchanged_acquired_at: bool = False,
     ) -> BarSeriesState:
         previous = self._load_bar_series_state(connection, key)
+        serialized, removed_legacy_rows = self._normalize_legacy_period_bar_keys(
+            connection, key, serialized
+        )
         existing_by_time = self._load_existing_bar_values(connection, key, list(serialized))
         protected_times = {
             bar_time
@@ -1107,7 +1110,23 @@ class MarketRepository:
             and bar_time in existing_by_time
             and prepared.content_values == existing_by_time[bar_time]
         ]
-        version = (previous.bar_version if previous is not None else 0) + bool(changed)
+        version = (previous.bar_version if previous is not None else 0) + bool(
+            changed or removed_legacy_rows
+        )
+        if removed_legacy_rows:
+            connection.execute(
+                """
+                INSERT INTO bar_replace_all_version (
+                  market, code, period, adjustment, replace_all_version
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (market, code, period, adjustment) DO UPDATE SET
+                  replace_all_version = GREATEST(
+                    bar_replace_all_version.replace_all_version,
+                    EXCLUDED.replace_all_version
+                  )
+                """,
+                (*self._key_values(key), version),
+            )
         if changed:
             connection.executemany(
                 """
@@ -1171,6 +1190,116 @@ class MarketRepository:
         state = self._load_bar_series_state(connection, key)
         assert state is not None
         return state
+
+    def _normalize_legacy_period_bar_keys(
+        self,
+        connection,
+        key: BarSeriesKey,
+        serialized: dict[datetime, _PreparedBar],
+    ) -> tuple[dict[datetime, _PreparedBar], bool]:
+        """把旧版周期末主键迁移为稳定的周一/月初主键。"""
+        if key.period not in {"1w", "1mo"} or not serialized:
+            return serialized, False
+        canonical_times = {
+            bar_time
+            for bar_time in serialized
+            if bar_time == self._canonical_period_bar_time(key.period, bar_time)
+        }
+        if not canonical_times:
+            return serialized, False
+        rows = connection.execute(
+            """
+            SELECT code, market, period, adjustment, CAST(bar_time AS VARCHAR),
+                   open_price, high_price, low_price, close_price,
+                   volume, amount, source, is_complete,
+                   CAST(acquired_at AS VARCHAR), quality_status
+            FROM bar_hot
+            WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+            """,
+            self._key_values(key),
+        ).fetchall()
+        existing_bars = [self._bar_from_row(row) for row in rows]
+        existing_by_time = {bar.bar_time: bar for bar in existing_bars}
+        normalized = dict(serialized)
+        removed_times: list[datetime] = []
+        for canonical_time in canonical_times:
+            logical_period = self._logical_period_key(key.period, canonical_time)
+            legacy_candidates = [
+                bar
+                for bar in existing_bars
+                if bar.bar_time != canonical_time
+                and self._logical_period_key(key.period, bar.bar_time) == logical_period
+            ]
+            if not legacy_candidates:
+                continue
+            incoming = normalized[canonical_time]
+            complete_candidates = [
+                bar
+                for bar in legacy_candidates
+                if bar.is_complete and bar.quality_status is QualityStatus.OK
+            ]
+            existing_canonical = existing_by_time.get(canonical_time)
+            if (
+                existing_canonical is not None
+                and existing_canonical.is_complete
+                and existing_canonical.quality_status is QualityStatus.OK
+            ):
+                complete_candidates.append(existing_canonical)
+            if (
+                not incoming.is_complete
+                or incoming.content_values[-1] != QualityStatus.OK.value
+            ) and complete_candidates:
+                preserved = max(
+                    complete_candidates,
+                    key=lambda bar: (bar.acquired_at, bar.bar_time),
+                )
+                normalized[canonical_time] = self._serialize_bar_commit(
+                    key, [replace(preserved, bar_time=canonical_time)]
+                )[canonical_time]
+            removed_times.extend(bar.bar_time for bar in legacy_candidates)
+        if not removed_times:
+            return normalized, False
+        placeholders = ", ".join("?" for _ in removed_times)
+        connection.execute(
+            f"""
+            DELETE FROM bar_hot
+            WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+              AND bar_time IN ({placeholders})
+            """,
+            (*self._key_values(key), *removed_times),
+        )
+        return normalized, True
+
+    @staticmethod
+    def _logical_period_key(period: str, value: datetime) -> tuple[int, int]:
+        localized = value.astimezone(ZoneInfo("Asia/Shanghai"))
+        if period == "1w":
+            iso = localized.isocalendar()
+            return iso.year, iso.week
+        return localized.year, localized.month
+
+    @staticmethod
+    def _canonical_period_bar_time(period: str, value: datetime) -> datetime:
+        localized = value.astimezone(ZoneInfo("Asia/Shanghai"))
+        if period == "1w":
+            period_start = localized.date() - timedelta(days=localized.weekday())
+        else:
+            period_start = localized.date().replace(day=1)
+        return datetime.combine(period_start, time(15, 0), tzinfo=localized.tzinfo)
+
+    def bar_updates_require_replace_all(
+        self, key: BarSeriesKey, client_version: int
+    ) -> bool:
+        with self.database.lock:
+            row = self.database.connection.execute(
+                """
+                SELECT replace_all_version
+                FROM bar_replace_all_version
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
+                """,
+                self._key_values(key),
+            ).fetchone()
+        return row is not None and client_version < row[0]
 
     def get_bar_changes_since_version(
         self,

@@ -1,7 +1,8 @@
 import asyncio
 import threading
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import duckdb
 
@@ -56,6 +57,159 @@ def test_bar_version_only_increments_when_content_changes(repository, fake_sourc
     assert unchanged.bar_version == 1
     assert changed.bar_version == 2
     assert changed.current_bar_time == bar.bar_time
+
+
+def test_commit_weekly_bar_replaces_legacy_period_end_key(repository, fake_source):
+    timezone = ZoneInfo("Asia/Shanghai")
+    template = fake_source.bar_rows[0]
+    legacy = replace(
+        template,
+        period="1w",
+        bar_time=datetime(2026, 8, 7, 15, 0, tzinfo=timezone),
+        is_complete=True,
+        quality_status=QualityStatus.OK,
+    )
+    canonical = replace(
+        legacy,
+        bar_time=datetime(2026, 8, 3, 15, 0, tzinfo=timezone),
+        close_price=legacy.close_price + 1,
+    )
+    key = BarSeriesKey(legacy.market, legacy.code, legacy.period, legacy.adjustment)
+    repository.commit_bars(key, [legacy], refreshed_at=legacy.acquired_at)
+
+    state = repository.commit_bars(key, [canonical], refreshed_at=canonical.acquired_at)
+    snapshot = repository.get_bar_series_snapshot(
+        key,
+        datetime(2026, 8, 1, tzinfo=timezone),
+        datetime(2026, 8, 10, tzinfo=timezone),
+    )
+
+    assert state.bar_version == 2
+    assert snapshot.bars == (canonical,)
+    assert repository.bar_updates_require_replace_all(key, 1) is True
+    assert repository.bar_updates_require_replace_all(key, 2) is False
+
+
+def test_commit_monthly_partial_bar_preserves_complete_legacy_content(
+    repository, fake_source
+):
+    timezone = ZoneInfo("Asia/Shanghai")
+    template = fake_source.bar_rows[0]
+    legacy = replace(
+        template,
+        period="1mo",
+        bar_time=datetime(2026, 7, 31, 15, 0, tzinfo=timezone),
+        is_complete=True,
+        quality_status=QualityStatus.OK,
+    )
+    partial = replace(
+        legacy,
+        bar_time=datetime(2026, 7, 1, 15, 0, tzinfo=timezone),
+        close_price=legacy.close_price + 1,
+        is_complete=False,
+        quality_status=QualityStatus.PARTIAL,
+    )
+    key = BarSeriesKey(legacy.market, legacy.code, legacy.period, legacy.adjustment)
+    repository.commit_bars(key, [legacy], refreshed_at=legacy.acquired_at)
+
+    state = repository.commit_bars(key, [partial], refreshed_at=partial.acquired_at)
+    snapshot = repository.get_bar_series_snapshot(
+        key,
+        datetime(2026, 7, 1, tzinfo=timezone),
+        datetime(2026, 8, 1, tzinfo=timezone),
+    )
+
+    assert state.bar_version == 2
+    assert len(snapshot.bars) == 1
+    assert snapshot.bars[0].bar_time == partial.bar_time
+    assert snapshot.bars[0].close_price == legacy.close_price
+    assert snapshot.bars[0].is_complete is True
+
+
+def test_commit_partial_period_bar_prefers_existing_complete_canonical_content(
+    repository, fake_source
+):
+    timezone = ZoneInfo("Asia/Shanghai")
+    template = fake_source.bar_rows[0]
+    canonical = replace(
+        template,
+        period="1w",
+        bar_time=datetime(2026, 8, 3, 15, 0, tzinfo=timezone),
+        close_price=15.0,
+        source="canonical-newer",
+        is_complete=True,
+        quality_status=QualityStatus.OK,
+    )
+    legacy = replace(
+        canonical,
+        bar_time=datetime(2026, 8, 7, 15, 0, tzinfo=timezone),
+        close_price=11.0,
+        source="legacy-older",
+        acquired_at=canonical.acquired_at - timedelta(days=1),
+    )
+    partial = replace(
+        canonical,
+        close_price=16.0,
+        source="incoming-partial",
+        is_complete=False,
+        quality_status=QualityStatus.PARTIAL,
+    )
+    key = BarSeriesKey(canonical.market, canonical.code, canonical.period, canonical.adjustment)
+    repository.commit_bars(key, [canonical, legacy], refreshed_at=canonical.acquired_at)
+
+    repository.commit_bars(key, [partial], refreshed_at=partial.acquired_at)
+    snapshot = repository.get_bar_series_snapshot(
+        key,
+        datetime(2026, 8, 1, tzinfo=timezone),
+        datetime(2026, 8, 10, tzinfo=timezone),
+    )
+
+    assert len(snapshot.bars) == 1
+    assert snapshot.bars[0].bar_time == canonical.bar_time
+    assert snapshot.bars[0].close_price == 15.0
+    assert snapshot.bars[0].source == "canonical-newer"
+
+
+def test_commit_complete_but_partial_quality_period_bar_preserves_existing_ok(
+    repository, fake_source
+):
+    timezone = ZoneInfo("Asia/Shanghai")
+    template = fake_source.bar_rows[0]
+    legacy_ok = replace(
+        template,
+        period="1w",
+        bar_time=datetime(2026, 8, 7, 15, 0, tzinfo=timezone),
+        close_price=15.0,
+        source="legacy-ok",
+        is_complete=True,
+        quality_status=QualityStatus.OK,
+    )
+    incoming_partial = replace(
+        legacy_ok,
+        bar_time=datetime(2026, 8, 3, 15, 0, tzinfo=timezone),
+        close_price=11.0,
+        source="incoming-partial",
+        quality_status=QualityStatus.PARTIAL,
+    )
+    key = BarSeriesKey(
+        legacy_ok.market, legacy_ok.code, legacy_ok.period, legacy_ok.adjustment
+    )
+    repository.commit_bars(key, [legacy_ok], refreshed_at=legacy_ok.acquired_at)
+
+    repository.commit_bars(
+        key, [incoming_partial], refreshed_at=incoming_partial.acquired_at
+    )
+    snapshot = repository.get_bar_series_snapshot(
+        key,
+        datetime(2026, 8, 1, tzinfo=timezone),
+        datetime(2026, 8, 10, tzinfo=timezone),
+    )
+
+    assert len(snapshot.bars) == 1
+    assert snapshot.bars[0].bar_time == incoming_partial.bar_time
+    assert snapshot.bars[0].close_price == 15.0
+    assert snapshot.bars[0].source == "legacy-ok"
+    assert snapshot.bars[0].quality_status is QualityStatus.OK
 
 
 def test_bar_state_tracks_completed_time_quality_and_refresh_lifecycle(

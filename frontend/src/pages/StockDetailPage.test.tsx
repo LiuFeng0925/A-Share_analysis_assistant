@@ -78,7 +78,7 @@ function detailSnapshot({
   };
 }
 
-function detailSnapshotForPeriod(period: "1d" | "30m" | "15m" | "5m" | "60m") {
+function detailSnapshotForPeriod(period: "1d" | "30m" | "15m" | "5m" | "60m" | "1w" | "1mo") {
   return detailSnapshot({
     bars: { ...dailyBarsFixture, period },
     macd: { ...macdIndicatorFixture, period },
@@ -252,6 +252,106 @@ test("未缓存周期加载时保留旧图，聚合结果完成后再原子替�
 
   expect(screen.getByTestId("kline-chart")).toHaveTextContent("30m:1");
   expect(screen.getByText("MACD 指标 · 30分")).toBeInTheDocument();
+});
+
+test("首次周期仍在准备时短轮询直到 K 线落库", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
+  vi.stubGlobal("cancelIdleCallback", vi.fn());
+  const emptyFifteenMinute = detailSnapshot({
+    bars: { ...dailyBarsFixture, period: "15m", items: [] },
+    macd: { ...macdIndicatorFixture, period: "15m" },
+    kdj: { ...kdjIndicatorFixture, period: "15m" },
+    psy: { ...psyIndicatorFixture, period: "15m" },
+    dmi: { ...dmiIndicatorFixture, period: "15m" },
+    boll: { ...bollIndicatorFixture, period: "15m" },
+    bbiboll: { ...bbiBollIndicatorFixture, period: "15m" },
+    barVersion: 0,
+    indicatorVersion: 0,
+    indicatorSourceBar: 0,
+    barsStatus: "preparing",
+    indicatorsStatus: "preparing",
+  });
+  vi.mocked(marketApi.getStockDetail).mockImplementation((query) => Promise.resolve(
+    query.period === "15m" ? emptyFifteenMinute : detailSnapshot(),
+  ));
+  vi.mocked(marketApi.getStockDetailUpdates)
+    .mockResolvedValueOnce({
+      stock: null,
+      bars: null,
+      indicators: null,
+      versions: {
+        quote: stockDetailFixture.captured_at,
+        bar: 0,
+        indicator: 0,
+        indicator_source_bar: 0,
+      },
+      status: { bars: "preparing", indicators: "preparing" },
+    })
+    .mockResolvedValueOnce({
+      stock: null,
+      bars: {
+        replace_all: true,
+        upsert: [dailyBarsFixture.items[0]],
+      },
+      indicators: null,
+      versions: {
+        quote: stockDetailFixture.captured_at,
+        bar: 1,
+        indicator: 0,
+        indicator_source_bar: 0,
+      },
+      status: { bars: "fresh", indicators: "preparing" },
+    });
+
+  renderDetail();
+  await act(async () => Promise.resolve());
+  fireEvent.click(screen.getByRole("button", { name: "15分" }));
+  await act(async () => Promise.resolve());
+
+  expect(screen.getByText("当前周期暂无 K 线数据")).toBeInTheDocument();
+  expect(marketApi.getStockDetailUpdates).toHaveBeenCalledTimes(1);
+
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+
+  expect(screen.getByTestId("kline-chart")).toHaveTextContent("15m:1");
+  expect(marketApi.getStockDetailUpdates).toHaveBeenCalledTimes(2);
+});
+
+test("点击预取到的准备中周期只复用一条更新请求", async () => {
+  vi.useFakeTimers();
+  const idleCallbacks: IdleRequestCallback[] = [];
+  vi.stubGlobal("requestIdleCallback", vi.fn((callback: IdleRequestCallback) => {
+    idleCallbacks.push(callback);
+    return idleCallbacks.length;
+  }));
+  vi.stubGlobal("cancelIdleCallback", vi.fn());
+  const emptyThirtyMinute = detailSnapshot({
+    bars: { ...dailyBarsFixture, period: "30m", items: [] },
+    barVersion: 0,
+    indicatorVersion: 0,
+    indicatorSourceBar: 0,
+    barsStatus: "preparing",
+    indicatorsStatus: "preparing",
+  });
+  const pendingUpdate = deferred<Awaited<ReturnType<typeof marketApi.getStockDetailUpdates>>>();
+  vi.mocked(marketApi.getStockDetail).mockImplementation((query) => Promise.resolve(
+    query.period === "30m" ? emptyThirtyMinute : detailSnapshot(),
+  ));
+  vi.mocked(marketApi.getStockDetailUpdates).mockReturnValue(pendingUpdate.promise);
+
+  renderDetail();
+  await act(async () => Promise.resolve());
+  expect(screen.getByTestId("kline-chart")).toHaveTextContent("1d:1");
+  act(() => idleCallbacks.shift()?.({ didTimeout: false, timeRemaining: () => 10 }));
+  await act(async () => Promise.resolve());
+  fireEvent.click(screen.getByRole("button", { name: "30分" }));
+  await act(async () => Promise.resolve());
+
+  expect(marketApi.getStockDetailUpdates).toHaveBeenCalledTimes(1);
+
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(marketApi.getStockDetailUpdates).toHaveBeenCalledTimes(1);
 });
 
 test("切回已缓存周期立即展示且不重复请求", async () => {

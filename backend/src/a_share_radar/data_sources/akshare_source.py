@@ -3,7 +3,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import akshare as ak
@@ -141,7 +141,11 @@ def _restamp_bars(bars: list[Bar], acquired_at: datetime) -> list[Bar]:
 
 
 def _bar_batch(
-    bars: list[Bar], acquired_at: datetime, source: str, raw_row_count: int
+    bars: list[Bar],
+    acquired_at: datetime,
+    source: str,
+    raw_row_count: int,
+    invalid_bar_times: tuple[datetime, ...] = (),
 ) -> BarFetchBatch:
     invalid_row_count = max(0, raw_row_count - len(bars))
     quality_status = (
@@ -157,6 +161,7 @@ def _bar_batch(
         quality_status=quality_status,
         raw_row_count=raw_row_count,
         invalid_row_count=invalid_row_count,
+        invalid_bar_times=invalid_bar_times,
     )
 
 
@@ -475,17 +480,23 @@ class AkshareSource:
         acquired_at: datetime | None = None,
         source: str | None = None,
         volume_is_lots: bool = True,
+        invalid_bar_times: list[datetime] | None = None,
     ) -> list[Bar]:
         resolved_acquired_at = acquired_at or datetime.now(SHANGHAI)
         resolved_source = source or cls.name
         result: list[Bar] = []
         for row in frame.to_dict("records"):
             try:
+                raw_time = _field(row, "日期", "date")
+                if pd.isna(raw_time):
+                    raise ValueError("K 线日期为空")
                 bar_time = datetime.combine(
-                    pd.Timestamp(_field(row, "日期", "date")).date(),
+                    pd.Timestamp(raw_time).date(),
                     time(15, 0),
                     tzinfo=SHANGHAI,
                 )
+                if bar_time.year < 1990:
+                    raise ValueError("K 线日期不在有效范围")
                 open_price = float(_field(row, "开盘", "open"))
                 high_price = float(_field(row, "最高", "high"))
                 low_price = float(_field(row, "最低", "low"))
@@ -507,9 +518,12 @@ class AkshareSource:
                     raise ValueError("成交量或成交额不合法")
             except (KeyError, TypeError, ValueError, OverflowError):
                 logger.warning("过滤历史 K 线字段异常：%s %s", code, row.get("日期"))
+                cls._record_invalid_history_time(row, invalid_bar_times)
                 continue
             if not _valid_ohlc(open_price, high_price, low_price, close_price):
                 logger.warning("过滤历史 K 线坏柱：%s %s", code, bar_time.date())
+                if invalid_bar_times is not None:
+                    invalid_bar_times.append(bar_time)
                 continue
             is_complete = bar_is_complete(
                 period, bar_time, resolved_acquired_at.astimezone(SHANGHAI)
@@ -535,6 +549,25 @@ class AkshareSource:
             )
         return result
 
+    @staticmethod
+    def _record_invalid_history_time(
+        row: dict[str, object], invalid_bar_times: list[datetime] | None
+    ) -> None:
+        if invalid_bar_times is None:
+            return
+        raw_time = _optional_field(row, "日期", "date")
+        try:
+            if pd.isna(raw_time):
+                return
+            parsed = pd.Timestamp(raw_time)
+            if pd.isna(parsed) or parsed.year < 1990:
+                return
+            invalid_bar_times.append(
+                datetime.combine(parsed.date(), time(15, 0), tzinfo=SHANGHAI)
+            )
+        except (TypeError, ValueError, OverflowError):
+            return
+
     async def fetch_daily_bars(
         self,
         code: str,
@@ -559,31 +592,148 @@ class AkshareSource:
         period: str,
         adjustment: str,
     ) -> BarFetchBatch:
-        provider_period = {"1d": "daily", "1w": "weekly", "1mo": "monthly"}[period]
         provider_adjustment = "" if adjustment == "none" else adjustment
+        provider_start = self._aggregate_period_start(start, period)
+        provider_end = self._aggregate_period_end(end, period)
+        try:
+            daily_batch = await asyncio.wait_for(
+                self._fetch_tencent_daily_bars(
+                    code,
+                    provider_start,
+                    provider_end,
+                    "1d",
+                    adjustment,
+                    provider_adjustment,
+                ),
+                timeout=self.provider_attempt_timeout_seconds,
+            )
+            if not daily_batch.bars:
+                raise ValueError("腾讯日 K 返回空数据或全部数据无效")
+        except asyncio.CancelledError:
+            raise
+        except _PROVIDER_FALLBACK_ERRORS as error:
+            logger.warning("腾讯日 K 失败，切换东方财富备用源：%s", error)
+            daily_batch = await asyncio.wait_for(
+                self._fetch_eastmoney_daily_bars(
+                    code,
+                    provider_start,
+                    provider_end,
+                    "1d",
+                    adjustment,
+                    "daily",
+                    provider_adjustment,
+                ),
+                timeout=self.provider_attempt_timeout_seconds,
+            )
         if period == "1d":
-            try:
-                return await asyncio.wait_for(
-                    self._fetch_tencent_daily_bars(
-                        code, start, end, period, adjustment, provider_adjustment
-                    ),
-                    timeout=self.provider_attempt_timeout_seconds,
+            return daily_batch
+        return self._aggregate_daily_batch(daily_batch, period)
+
+    @staticmethod
+    def _aggregate_period_start(start: date, period: str) -> date:
+        if period == "1w":
+            return start - timedelta(days=start.weekday())
+        if period == "1mo":
+            return start.replace(day=1)
+        return start
+
+    @staticmethod
+    def _aggregate_period_end(end: date, period: str) -> date:
+        if period == "1w":
+            return end + timedelta(days=6 - end.weekday())
+        if period == "1mo":
+            if end.month == 12:
+                next_month = date(end.year + 1, 1, 1)
+            else:
+                next_month = date(end.year, end.month + 1, 1)
+            return next_month - timedelta(days=1)
+        return end
+
+    @staticmethod
+    def _aggregate_daily_batch(
+        daily_batch: BarFetchBatch, period: str
+    ) -> BarFetchBatch:
+        if period not in {"1w", "1mo"}:
+            raise ValueError(f"不支持由日 K 聚合的周期：{period}")
+        grouped: dict[tuple[int, int], list[Bar]] = {}
+        for bar in sorted(daily_batch.bars, key=lambda item: item.bar_time):
+            localized = bar.bar_time.astimezone(SHANGHAI)
+            if period == "1w":
+                iso = localized.isocalendar()
+                group_key = (iso.year, iso.week)
+            else:
+                group_key = (localized.year, localized.month)
+            grouped.setdefault(group_key, []).append(bar)
+
+        invalid_group_keys: set[tuple[int, int]] = set()
+        for invalid_time in daily_batch.invalid_bar_times:
+            localized = invalid_time.astimezone(SHANGHAI)
+            if period == "1w":
+                iso = localized.isocalendar()
+                invalid_group_keys.add((iso.year, iso.week))
+            else:
+                invalid_group_keys.add((localized.year, localized.month))
+        unknown_invalid_rows = max(
+            0, daily_batch.invalid_row_count - len(daily_batch.invalid_bar_times)
+        )
+
+        aggregated: list[Bar] = []
+        for group_key, bars in grouped.items():
+            first, last = bars[0], bars[-1]
+            localized_first = first.bar_time.astimezone(SHANGHAI)
+            if period == "1w":
+                period_start = localized_first.date() - timedelta(
+                    days=localized_first.weekday()
                 )
-            except asyncio.CancelledError:
-                raise
-            except _PROVIDER_FALLBACK_ERRORS as error:
-                logger.warning("腾讯日 K 失败，切换东方财富备用源：%s", error)
-        return await asyncio.wait_for(
-            self._fetch_eastmoney_daily_bars(
-                code,
-                start,
-                end,
-                period,
-                adjustment,
-                provider_period,
-                provider_adjustment,
-            ),
-            timeout=self.provider_attempt_timeout_seconds,
+            else:
+                period_start = localized_first.date().replace(day=1)
+            aggregate_time = datetime.combine(
+                period_start, time(15, 0), tzinfo=SHANGHAI
+            )
+            complete = bar_is_complete(period, last.bar_time, daily_batch.acquired_at)
+            source_quality_ok = all(
+                bar.quality_status is QualityStatus.OK for bar in bars
+            )
+            aggregated.append(
+                Bar(
+                    code=first.code,
+                    market=first.market,
+                    period=period,
+                    adjustment=first.adjustment,
+                    bar_time=aggregate_time,
+                    open_price=first.open_price,
+                    high_price=max(bar.high_price for bar in bars),
+                    low_price=min(bar.low_price for bar in bars),
+                    close_price=last.close_price,
+                    volume=sum(bar.volume for bar in bars),
+                    amount=sum(bar.amount for bar in bars),
+                    source=daily_batch.source,
+                    is_complete=complete,
+                    acquired_at=daily_batch.acquired_at,
+                    quality_status=(
+                        QualityStatus.OK
+                        if complete
+                        and source_quality_ok
+                        and group_key not in invalid_group_keys
+                        and unknown_invalid_rows == 0
+                        else QualityStatus.PARTIAL
+                    ),
+                )
+            )
+        quality_status = (
+            QualityStatus.PARTIAL
+            if daily_batch.invalid_row_count > 0
+            or any(bar.quality_status is not QualityStatus.OK for bar in aggregated)
+            else QualityStatus.OK
+        )
+        return BarFetchBatch(
+            bars=tuple(aggregated),
+            acquired_at=daily_batch.acquired_at,
+            source=daily_batch.source,
+            quality_status=quality_status,
+            raw_row_count=daily_batch.raw_row_count,
+            invalid_row_count=daily_batch.invalid_row_count,
+            invalid_bar_times=daily_batch.invalid_bar_times,
         )
 
     async def _fetch_tencent_daily_bars(
@@ -601,9 +751,11 @@ class AkshareSource:
             start_date=start.strftime("%Y%m%d"),
             end_date=end.strftime("%Y%m%d"),
             adjust=provider_adjustment,
+            timeout=self.provider_attempt_timeout_seconds,
             wait_on_cancel=False,
         )
         provisional_at = datetime.combine(end, time(23, 59, 59), tzinfo=SHANGHAI)
+        invalid_bar_times: list[datetime] = []
         normalized = self.normalize_history_bars(
             code,
             frame,
@@ -612,6 +764,7 @@ class AkshareSource:
             acquired_at=provisional_at,
             source=_TENCENT_SOURCE,
             volume_is_lots=False,
+            invalid_bar_times=invalid_bar_times,
         )
         acquired_at = datetime.now(SHANGHAI)
         return _bar_batch(
@@ -619,6 +772,7 @@ class AkshareSource:
             acquired_at,
             _TENCENT_SOURCE,
             len(frame),
+            tuple(invalid_bar_times),
         )
 
     async def _fetch_eastmoney_daily_bars(
@@ -638,11 +792,18 @@ class AkshareSource:
             start_date=start.strftime("%Y%m%d"),
             end_date=end.strftime("%Y%m%d"),
             adjust=provider_adjustment,
+            timeout=self.provider_attempt_timeout_seconds,
             wait_on_cancel=False,
         )
         provisional_at = datetime.combine(end, time(23, 59, 59), tzinfo=SHANGHAI)
+        invalid_bar_times: list[datetime] = []
         normalized = self.normalize_history_bars(
-            code, frame, period, adjustment, acquired_at=provisional_at
+            code,
+            frame,
+            period,
+            adjustment,
+            acquired_at=provisional_at,
+            invalid_bar_times=invalid_bar_times,
         )
         acquired_at = datetime.now(SHANGHAI)
         return _bar_batch(
@@ -650,6 +811,7 @@ class AkshareSource:
             acquired_at,
             self.name,
             len(frame),
+            tuple(invalid_bar_times),
         )
 
     async def fetch_minute_bars(
@@ -691,9 +853,10 @@ class AkshareSource:
             )
         )
         last_error: Exception | None = None
+        empty_batches: list[BarFetchBatch] = []
         for provider in providers:
             try:
-                return await asyncio.wait_for(
+                batch = await asyncio.wait_for(
                     provider(
                         code,
                         start,
@@ -704,11 +867,23 @@ class AkshareSource:
                     ),
                     timeout=self.provider_attempt_timeout_seconds,
                 )
+                if not batch.bars and period != "1m":
+                    empty_batches.append(batch)
+                    raise ValueError(f"分钟 K 源 {provider.__name__} 返回空数据")
+                return batch
             except asyncio.CancelledError:
                 raise
             except _PROVIDER_FALLBACK_ERRORS as error:
                 last_error = error
                 logger.warning("分钟 K 源 %s 失败，尝试下一个备用源：%s", provider.__name__, error)
+        if empty_batches:
+            return max(
+                empty_batches,
+                key=lambda batch: (
+                    batch.raw_row_count,
+                    batch.invalid_row_count,
+                ),
+            )
         if last_error is not None:
             raise last_error
         raise RuntimeError("没有可用的分钟 K 源")
