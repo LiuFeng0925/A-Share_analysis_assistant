@@ -661,3 +661,59 @@ def test_database_migration_preserves_existing_indicator_rows_as_qfq(tmp_path):
 
     assert rows == [("qfq", 40.0)]
     assert primary_key_columns == ["market", "code", "period", "adjustment"]
+
+
+def test_database_migration_rebuilds_minimal_indicator_tables_without_losing_rows(
+    tmp_path,
+):
+    database_path = tmp_path / "极简旧版指标.duckdb"
+    connection = duckdb.connect(str(database_path))
+    connection.execute(
+        """
+        CREATE TABLE indicator_macd_latest (
+          market VARCHAR NOT NULL,
+          code VARCHAR NOT NULL,
+          period VARCHAR NOT NULL,
+          diff DOUBLE
+        )
+        """
+    )
+    connection.execute(
+        "INSERT INTO indicator_macd_latest VALUES ('SH', '600519', '1d', 40)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE indicator_boll_series (
+          market VARCHAR NOT NULL,
+          code VARCHAR NOT NULL,
+          period VARCHAR NOT NULL,
+          middle DOUBLE
+        )
+        """
+    )
+    connection.execute(
+        "INSERT INTO indicator_boll_series VALUES ('SH', '600519', '1d', 100)"
+    )
+    connection.close()
+
+    migrated = Database(database_path)
+    migrated.close()
+    reopened = Database(database_path)
+    try:
+        macd = reopened.connection.execute(
+            """
+            SELECT adjustment, diff, epoch(calculated_at), signal_type, quality
+            FROM indicator_macd_latest
+            """
+        ).fetchall()
+        boll = reopened.connection.execute(
+            """
+            SELECT adjustment, middle, epoch(bar_time), upper, lower, percent_b, quality
+            FROM indicator_boll_series
+            """
+        ).fetchall()
+    finally:
+        reopened.close()
+
+    assert macd == [("qfq", 40.0, 0.0, "none", "insufficient")]
+    assert boll == [("qfq", 100.0, 0.0, 0.0, 0.0, 0.0, "insufficient")]

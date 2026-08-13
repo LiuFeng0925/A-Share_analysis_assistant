@@ -43,26 +43,16 @@ async def _run_provider_thread[Result](
     wait_on_cancel: bool = True,
     **kwargs: object,
 ) -> Result:
+    if not wait_on_cancel:
+        return await asyncio.to_thread(function, *args, **kwargs)
     worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
-        if wait_on_cancel:
-            await asyncio.wait({worker})
-            if error := worker.exception():
-                logger.error("取消期间 AKShare 线程执行失败", exc_info=error)
-        else:
-            worker.add_done_callback(_log_provider_thread_result)
+        await asyncio.wait({worker})
+        if error := worker.exception():
+            logger.error("取消期间 AKShare 线程执行失败", exc_info=error)
         raise
-
-
-def _log_provider_thread_result(worker: asyncio.Task) -> None:
-    try:
-        worker.result()
-    except asyncio.CancelledError:
-        return
-    except Exception as exc:
-        logger.error("已超时的 AKShare 线程随后失败", exc_info=exc)
 
 
 def _number(value: object) -> float | None:

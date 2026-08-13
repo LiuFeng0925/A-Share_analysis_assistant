@@ -589,7 +589,19 @@ class Database:
 
     def initialize(self) -> None:
         with self.lock:
-            self.connection.execute(SCHEMA_SQL)
+            self.connection.execute("BEGIN TRANSACTION")
+            try:
+                self.connection.execute(
+                    "DROP INDEX IF EXISTS indicator_macd_divergence_filter"
+                )
+                legacy_tables = self._rename_legacy_indicator_tables()
+                self.connection.execute(SCHEMA_SQL)
+                if legacy_tables:
+                    self._copy_legacy_indicator_tables(legacy_tables)
+                self.connection.execute("COMMIT")
+            except Exception:
+                self.connection.execute("ROLLBACK")
+                raise
             for statement in MIGRATION_SQL:
                 self.connection.execute(statement)
             self.connection.execute("BEGIN TRANSACTION")
@@ -597,10 +609,6 @@ class Database:
                 self.connection.execute(
                     "DROP INDEX IF EXISTS indicator_macd_divergence_filter"
                 )
-                legacy_tables = self._rename_legacy_indicator_tables()
-                if legacy_tables:
-                    self.connection.execute(SCHEMA_SQL)
-                    self._copy_legacy_indicator_tables(legacy_tables)
                 self.connection.execute(
                     "CREATE INDEX indicator_macd_divergence_filter "
                     "ON indicator_macd_divergence "
@@ -648,22 +656,67 @@ class Database:
             ).fetchall()
             column_names = [row[1] for row in target_columns]
             expressions = [
-                (
-                    f'"{name}"'
-                    if name in legacy_columns
-                    else "'qfq'"
-                    if name == "adjustment"
-                    else self._migration_default_expression(name, data_type)
+                self._migration_source_expression(
+                    table, name, data_type, is_not_null, legacy_columns
                 )
-                for _, name, data_type, *_ in target_columns
+                for _, name, data_type, is_not_null, *_ in target_columns
             ]
             self.connection.execute(
                 f'INSERT INTO "{table}" ({", ".join(column_names)}) '
-                f'SELECT {", ".join(expressions)} FROM "{legacy}"'
+                f'SELECT {", ".join(expressions)} FROM "{legacy}" AS source'
             )
             self.connection.execute(f'DROP TABLE "{legacy}"')
+
+    def _migration_source_expression(
+        self,
+        table: str,
+        name: str,
+        data_type: str,
+        is_not_null: bool,
+        legacy_columns: set[str],
+    ) -> str:
+        if name in legacy_columns:
+            return f'source."{name}"'
+        if name == "adjustment":
+            return "'qfq'"
+        if table == "indicator_macd_divergence":
+            if name == "updated_at":
+                candidates = [
+                    f'source."{column}"'
+                    for column in ("pivot_time", "detected_at")
+                    if column in legacy_columns
+                ]
+                if candidates:
+                    return f"COALESCE({', '.join(candidates)})"
+            if name in {"calculated_at", "quality"}:
+                fallback = (
+                    "TIMESTAMPTZ '1970-01-01 00:00:00+00:00'"
+                    if name == "calculated_at"
+                    else "'insufficient'"
+                )
+                latest_value = (
+                    f"(SELECT latest.{name} FROM indicator_macd_latest AS latest "
+                    "WHERE latest.market = source.market "
+                    "AND latest.code = source.code "
+                    "AND latest.period = source.period "
+                    "AND latest.adjustment = 'qfq')"
+                )
+                time_candidates = [
+                    f'source."{column}"'
+                    for column in ("pivot_time", "detected_at")
+                    if column in legacy_columns
+                ]
+                candidates = [latest_value]
+                if name == "calculated_at":
+                    candidates.extend(time_candidates)
+                candidates.append(fallback)
+                return f"COALESCE({', '.join(candidates)})"
+        return self._migration_default_expression(name, data_type, is_not_null)
+
     @staticmethod
-    def _migration_default_expression(name: str, data_type: str) -> str:
+    def _migration_default_expression(
+        name: str, data_type: str, is_not_null: bool
+    ) -> str:
         text_defaults = {
             "signal_type": "none",
             "recent_signal_label": "暂无",
@@ -686,6 +739,8 @@ class Database:
             return "FALSE"
         if any(token in data_type for token in ("INT", "DOUBLE", "DECIMAL", "FLOAT")):
             return "0"
+        if is_not_null and "TIMESTAMP" in data_type:
+            return "TIMESTAMPTZ '1970-01-01 00:00:00+00:00'"
         return "NULL"
 
     def close(self) -> None:

@@ -105,6 +105,55 @@ async def test_daily_thread_timeout_falls_back_without_waiting_for_blocked_threa
     assert batch.source == "akshare-eastmoney"
 
 
+async def test_cancelled_daily_fetch_releases_all_internal_asyncio_tasks_before_thread(
+    monkeypatch,
+):
+    blocked = Event()
+    release = Event()
+    leaked_tasks: list[asyncio.Task] = []
+
+    def hangs(**kwargs):
+        blocked.set()
+        release.wait()
+        return pd.DataFrame()
+
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", hangs)
+    source = AkshareSource(
+        provider_attempt_timeout_seconds=1,
+        provider_chain_timeout_seconds=2,
+    )
+    query = asyncio.create_task(
+        source.fetch_daily_bars(
+            "600519",
+            date(2026, 8, 4),
+            date(2026, 8, 4),
+            "1d",
+            "qfq",
+        )
+    )
+    try:
+        assert await asyncio.to_thread(blocked.wait, 1)
+        query.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await query
+
+        current = asyncio.current_task()
+        leaked_tasks = [
+            task
+            for task in asyncio.all_tasks()
+            if task is not current
+            and any(
+                name in task.get_coro().__qualname__
+                for name in ("_run_provider_thread", "to_thread")
+            )
+        ]
+        assert leaked_tasks == []
+    finally:
+        release.set()
+        if leaked_tasks:
+            await asyncio.gather(*leaked_tasks, return_exceptions=True)
+
+
 @pytest.mark.parametrize("period", ["1w", "1mo"])
 async def test_weekly_and_monthly_provider_chain_timeout_is_bounded(
     monkeypatch, period

@@ -225,11 +225,22 @@ async def test_close_does_not_wait_for_real_akshare_provider_thread(
     closing = asyncio.create_task(service.close())
     await asyncio.sleep(0.05)
     closed_before_release = closing.done()
+    current = asyncio.current_task()
+    leaked_tasks = [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current
+        and any(
+            name in task.get_coro().__qualname__
+            for name in ("_run_provider_thread", "to_thread")
+        )
+    ]
     release_thread.set()
     await closing
     await asyncio.gather(query, return_exceptions=True)
 
     assert closed_before_release is True
+    assert leaked_tasks == []
     with pytest.raises(asyncio.CancelledError):
         await query
 
