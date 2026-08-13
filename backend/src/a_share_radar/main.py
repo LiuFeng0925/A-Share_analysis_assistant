@@ -122,7 +122,16 @@ def create_app(
 ) -> FastAPI:
     resolved_settings = settings or Settings()
     resolved_source = source or (
-        FixtureSource() if resolved_settings.fixture_source else AkshareSource()
+        FixtureSource()
+        if resolved_settings.fixture_source
+        else AkshareSource(
+            provider_attempt_timeout_seconds=(
+                resolved_settings.bar_provider_attempt_timeout_seconds
+            ),
+            provider_chain_timeout_seconds=(
+                resolved_settings.bar_provider_chain_timeout_seconds
+            ),
+        )
     )
     fixture_now = getattr(resolved_source, "captured_at", None)
 
@@ -147,6 +156,7 @@ def create_app(
             injected_repository,
             resolved_settings.history_days,
             coordinator=refresh_coordinator,
+            provider_timeout_seconds=resolved_settings.bar_source_timeout_seconds,
         )
         if injected_repository is not None
         else None
@@ -194,6 +204,7 @@ def create_app(
                 repository,
                 resolved_settings.history_days,
                 coordinator=refresh_coordinator,
+                provider_timeout_seconds=resolved_settings.bar_source_timeout_seconds,
             )
             indicator_service = indicator_service or IndicatorService(
                 repository,

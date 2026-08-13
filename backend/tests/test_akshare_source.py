@@ -1,4 +1,6 @@
+import asyncio
 from datetime import date, datetime
+from threading import Event
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -7,10 +9,124 @@ import requests
 
 import a_share_radar.data_sources.akshare_source as source_module
 from a_share_radar.data_sources.akshare_source import AkshareSource, _number
-from a_share_radar.domain.models import Market, QualityStatus
+from a_share_radar.domain.models import BarFetchBatch, Market, QualityStatus
 from a_share_radar.services.bar_service import BarService
 
 TZ = ZoneInfo("Asia/Shanghai")
+
+
+async def test_minute_provider_timeout_falls_back_to_next_source(monkeypatch):
+    source = AkshareSource(
+        provider_attempt_timeout_seconds=0.01,
+        provider_chain_timeout_seconds=0.1,
+    )
+    first_started = asyncio.Event()
+
+    async def hangs(*args, **kwargs):
+        first_started.set()
+        await asyncio.Event().wait()
+
+    async def succeeds(*args, **kwargs):
+        return BarFetchBatch((), datetime.now(TZ), "备用源", QualityStatus.OK, 0, 0)
+
+    monkeypatch.setattr(source, "_fetch_sina_minute_bars", hangs)
+    monkeypatch.setattr(source, "_fetch_tencent_minute_bars", succeeds)
+
+    batch = await source.fetch_minute_bars(
+        "600519",
+        datetime(2026, 8, 4, 9, 30, tzinfo=TZ),
+        datetime(2026, 8, 4, 10, 30, tzinfo=TZ),
+        "5m",
+        "none",
+    )
+
+    assert first_started.is_set()
+    assert batch.source == "备用源"
+
+
+async def test_minute_fallback_chain_has_independent_total_timeout(monkeypatch):
+    source = AkshareSource(
+        provider_attempt_timeout_seconds=1,
+        provider_chain_timeout_seconds=0.01,
+    )
+
+    async def hangs(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(source, "_fetch_sina_minute_bars", hangs)
+    monkeypatch.setattr(source, "_fetch_tencent_minute_bars", hangs)
+    monkeypatch.setattr(source, "_fetch_eastmoney_minute_bars", hangs)
+
+    with pytest.raises(TimeoutError, match="分钟 K 备用链超时"):
+        await source.fetch_minute_bars(
+            "600519",
+            datetime(2026, 8, 4, 9, 30, tzinfo=TZ),
+            datetime(2026, 8, 4, 10, 30, tzinfo=TZ),
+            "5m",
+            "none",
+        )
+
+
+async def test_daily_thread_timeout_falls_back_without_waiting_for_blocked_thread(
+    monkeypatch,
+):
+    blocked = Event()
+    release = Event()
+
+    def hangs(**kwargs):
+        blocked.set()
+        release.wait()
+        return pd.DataFrame()
+
+    def succeeds(**kwargs):
+        return pd.DataFrame()
+
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist_tx", hangs)
+    monkeypatch.setattr(source_module.ak, "stock_zh_a_hist", succeeds)
+    source = AkshareSource(
+        provider_attempt_timeout_seconds=0.01,
+        provider_chain_timeout_seconds=0.1,
+    )
+    try:
+        batch = await asyncio.wait_for(
+            source.fetch_daily_bars(
+                "600519",
+                date(2026, 8, 4),
+                date(2026, 8, 4),
+                "1d",
+                "qfq",
+            ),
+            timeout=0.1,
+        )
+    finally:
+        release.set()
+
+    assert blocked.is_set()
+    assert batch.source == "akshare-eastmoney"
+
+
+@pytest.mark.parametrize("period", ["1w", "1mo"])
+async def test_weekly_and_monthly_provider_chain_timeout_is_bounded(
+    monkeypatch, period
+):
+    source = AkshareSource(
+        provider_attempt_timeout_seconds=1,
+        provider_chain_timeout_seconds=0.01,
+    )
+
+    async def hangs(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(source, "_fetch_eastmoney_daily_bars", hangs)
+
+    with pytest.raises(TimeoutError, match="日 K 备用链超时"):
+        await source.fetch_daily_bars(
+            "600519",
+            date(2026, 8, 1),
+            date(2026, 8, 31),
+            period,
+            "qfq",
+        )
 
 
 def test_normalize_snapshot_maps_chinese_columns():
@@ -232,9 +348,7 @@ async def test_real_mixed_weekly_and_monthly_batches_restamp_valid_tail_as_ok(
         lambda **kwargs: _mixed_history_frame(valid_date, bad_date),
     )
 
-    batch = await AkshareSource().fetch_daily_bars(
-        "600519", date(2020, 1, 1), end, period, "qfq"
-    )
+    batch = await AkshareSource().fetch_daily_bars("600519", date(2020, 1, 1), end, period, "qfq")
 
     assert batch.quality_status is QualityStatus.PARTIAL
     assert batch.invalid_row_count == 1

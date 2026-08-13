@@ -183,7 +183,7 @@ async def test_background_and_detail_share_same_daily_provider_request(
     assert calls == 1
 
 
-async def test_close_waits_until_real_akshare_provider_thread_finishes(
+async def test_close_does_not_wait_for_real_akshare_provider_thread(
     repository, monkeypatch
 ):
     thread_started = Event()
@@ -227,7 +227,9 @@ async def test_close_waits_until_real_akshare_provider_thread_finishes(
     closed_before_release = closing.done()
     release_thread.set()
     await closing
-    assert closed_before_release is False
+    await asyncio.gather(query, return_exceptions=True)
+
+    assert closed_before_release is True
     with pytest.raises(asyncio.CancelledError):
         await query
 

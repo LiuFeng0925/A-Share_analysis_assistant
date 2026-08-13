@@ -173,6 +173,18 @@ def _bar_batch(
 class AkshareSource:
     name = _EASTMONEY_SOURCE
 
+    def __init__(
+        self,
+        provider_attempt_timeout_seconds: float = 8.0,
+        provider_chain_timeout_seconds: float = 15.0,
+    ) -> None:
+        if provider_attempt_timeout_seconds <= 0:
+            raise ValueError("数据源单次超时必须大于零")
+        if provider_chain_timeout_seconds <= 0:
+            raise ValueError("数据源备用链超时必须大于零")
+        self.provider_attempt_timeout_seconds = provider_attempt_timeout_seconds
+        self.provider_chain_timeout_seconds = provider_chain_timeout_seconds
+
     @staticmethod
     def market_for_code(code: str) -> Market:
         if code.startswith(("4", "8", "9")):
@@ -541,25 +553,47 @@ class AkshareSource:
         period: str,
         adjustment: str,
     ) -> BarFetchBatch:
+        try:
+            async with asyncio.timeout(self.provider_chain_timeout_seconds):
+                return await self._fetch_daily_bars_with_fallback(
+                    code, start, end, period, adjustment
+                )
+        except TimeoutError as error:
+            raise TimeoutError("日 K 备用链超时") from error
+
+    async def _fetch_daily_bars_with_fallback(
+        self,
+        code: str,
+        start: date,
+        end: date,
+        period: str,
+        adjustment: str,
+    ) -> BarFetchBatch:
         provider_period = {"1d": "daily", "1w": "weekly", "1mo": "monthly"}[period]
         provider_adjustment = "" if adjustment == "none" else adjustment
         if period == "1d":
             try:
-                return await self._fetch_tencent_daily_bars(
-                    code, start, end, period, adjustment, provider_adjustment
+                return await asyncio.wait_for(
+                    self._fetch_tencent_daily_bars(
+                        code, start, end, period, adjustment, provider_adjustment
+                    ),
+                    timeout=self.provider_attempt_timeout_seconds,
                 )
             except asyncio.CancelledError:
                 raise
             except _PROVIDER_FALLBACK_ERRORS as error:
                 logger.warning("腾讯日 K 失败，切换东方财富备用源：%s", error)
-        return await self._fetch_eastmoney_daily_bars(
-            code,
-            start,
-            end,
-            period,
-            adjustment,
-            provider_period,
-            provider_adjustment,
+        return await asyncio.wait_for(
+            self._fetch_eastmoney_daily_bars(
+                code,
+                start,
+                end,
+                period,
+                adjustment,
+                provider_period,
+                provider_adjustment,
+            ),
+            timeout=self.provider_attempt_timeout_seconds,
         )
 
     async def _fetch_tencent_daily_bars(
@@ -577,6 +611,7 @@ class AkshareSource:
             start_date=start.strftime("%Y%m%d"),
             end_date=end.strftime("%Y%m%d"),
             adjust=provider_adjustment,
+            wait_on_cancel=False,
         )
         provisional_at = datetime.combine(end, time(23, 59, 59), tzinfo=SHANGHAI)
         normalized = self.normalize_history_bars(
@@ -613,6 +648,7 @@ class AkshareSource:
             start_date=start.strftime("%Y%m%d"),
             end_date=end.strftime("%Y%m%d"),
             adjust=provider_adjustment,
+            wait_on_cancel=False,
         )
         provisional_at = datetime.combine(end, time(23, 59, 59), tzinfo=SHANGHAI)
         normalized = self.normalize_history_bars(
@@ -627,6 +663,22 @@ class AkshareSource:
         )
 
     async def fetch_minute_bars(
+        self,
+        code: str,
+        start: datetime,
+        end: datetime,
+        period: str,
+        adjustment: str,
+    ) -> BarFetchBatch:
+        try:
+            async with asyncio.timeout(self.provider_chain_timeout_seconds):
+                return await self._fetch_minute_bars_with_fallback(
+                    code, start, end, period, adjustment
+                )
+        except TimeoutError as error:
+            raise TimeoutError("分钟 K 备用链超时") from error
+
+    async def _fetch_minute_bars_with_fallback(
         self,
         code: str,
         start: datetime,
@@ -651,7 +703,17 @@ class AkshareSource:
         last_error: Exception | None = None
         for provider in providers:
             try:
-                return await provider(code, start, end, period, adjustment, provider_adjustment)
+                return await asyncio.wait_for(
+                    provider(
+                        code,
+                        start,
+                        end,
+                        period,
+                        adjustment,
+                        provider_adjustment,
+                    ),
+                    timeout=self.provider_attempt_timeout_seconds,
+                )
             except asyncio.CancelledError:
                 raise
             except _PROVIDER_FALLBACK_ERRORS as error:
@@ -675,6 +737,7 @@ class AkshareSource:
             symbol=self.prefixed_symbol_for_code(code),
             period=period.removesuffix("m"),
             adjust=provider_adjustment,
+            wait_on_cancel=False,
         )
         normalized = self.normalize_minute_bars(
             code,
@@ -710,6 +773,7 @@ class AkshareSource:
             start,
             end,
             period,
+            wait_on_cancel=False,
         )
         normalized = self.normalize_minute_bars(
             code,
@@ -780,6 +844,7 @@ class AkshareSource:
             end_date=end.strftime("%Y-%m-%d %H:%M:%S"),
             period=period.removesuffix("m"),
             adjust=provider_adjustment,
+            wait_on_cancel=False,
         )
         normalized = self.normalize_minute_bars(
             code, frame, period, adjustment, acquired_at=end.astimezone(SHANGHAI)

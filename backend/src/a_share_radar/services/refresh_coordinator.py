@@ -98,9 +98,8 @@ class RefreshCoordinator:
         if not self._started:
             return
         live_workers = [worker for worker in self._workers if not worker.done()]
-        for _ in live_workers:
-            self._sequence += 1
-            self._queue.put_nowait((2**31 - 1, self._sequence, 0, None))
+        for worker in live_workers:
+            worker.cancel()
         await asyncio.gather(*self._workers, return_exceptions=True)
         while True:
             try:

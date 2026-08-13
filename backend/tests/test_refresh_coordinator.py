@@ -96,7 +96,7 @@ async def test_different_keys_respect_worker_count():
     await coordinator.close()
 
 
-async def test_close_waits_for_started_task_and_drops_unstarted_task():
+async def test_close_cancels_started_task_and_drops_unstarted_task():
     coordinator = RefreshCoordinator(worker_count=1)
     started = asyncio.Event()
     release = asyncio.Event()
@@ -114,27 +114,54 @@ async def test_close_waits_for_started_task_and_drops_unstarted_task():
     await coordinator.submit(_key("600519"), RefreshPriority.ACTIVE_DETAIL, active)
     await coordinator.submit(_key("000001"), RefreshPriority.HISTORY_BACKFILL, pending)
     await asyncio.wait_for(started.wait(), timeout=1)
-    closing = asyncio.create_task(coordinator.close())
-    await asyncio.sleep(0)
-
-    assert not closing.done()
-
-    release.set()
-    await asyncio.wait_for(closing, timeout=1)
+    await asyncio.wait_for(coordinator.close(), timeout=0.1)
 
     assert calls == ["已开始"]
     with pytest.raises(RuntimeError, match="关闭"):
         await coordinator.submit(_key("300750"), RefreshPriority.ACTIVE_DETAIL, pending)
 
 
-async def test_concurrent_close_callers_wait_for_the_same_shutdown():
+async def test_close_cancels_running_operations_and_drops_pending_tasks():
+    coordinator = RefreshCoordinator(worker_count=2)
+    two_started = asyncio.Event()
+    cancelled = 0
+    calls: list[str] = []
+
+    async def hangs() -> None:
+        nonlocal cancelled
+        calls.append("已开始")
+        if calls.count("已开始") == 2:
+            two_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled += 1
+
+    async def pending() -> None:
+        calls.append("未开始")
+
+    await coordinator.start()
+    await coordinator.submit(_key("600519"), RefreshPriority.HISTORY_BACKFILL, hangs)
+    await coordinator.submit(_key("000001"), RefreshPriority.HISTORY_BACKFILL, hangs)
+    await coordinator.submit(_key("300750"), RefreshPriority.HISTORY_BACKFILL, pending)
+    await asyncio.wait_for(two_started.wait(), timeout=0.1)
+
+    await asyncio.wait_for(coordinator.close(), timeout=0.1)
+
+    assert cancelled == 2
+    assert calls == ["已开始", "已开始"]
+    assert coordinator._workers == []
+    assert coordinator._pending == {}
+    assert coordinator._queue.empty()
+
+
+async def test_concurrent_close_callers_share_the_same_fast_shutdown():
     coordinator = RefreshCoordinator(worker_count=1)
     started = asyncio.Event()
-    release = asyncio.Event()
 
     async def active() -> None:
         started.set()
-        await release.wait()
+        await asyncio.Event().wait()
 
     await coordinator.start()
     await coordinator.submit(_key(), RefreshPriority.ACTIVE_DETAIL, active)
@@ -142,14 +169,11 @@ async def test_concurrent_close_callers_wait_for_the_same_shutdown():
     first = asyncio.create_task(coordinator.close())
     await asyncio.sleep(0)
     second = asyncio.create_task(coordinator.close())
-    await asyncio.sleep(0)
 
-    try:
-        assert not first.done()
-        assert not second.done()
-    finally:
-        release.set()
-        await asyncio.wait_for(asyncio.gather(first, second), timeout=1)
+    await asyncio.wait_for(asyncio.gather(first, second), timeout=0.1)
+
+    assert coordinator._close_task is not None
+    assert coordinator._close_task.done()
 
 
 async def test_failed_key_can_be_submitted_again():

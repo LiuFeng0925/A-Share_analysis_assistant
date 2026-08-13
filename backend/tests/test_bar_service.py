@@ -192,6 +192,70 @@ async def test_request_refresh_deduplicates_and_returns_before_source_finishes(
     await service.close()
 
 
+async def test_two_hanging_sources_timeout_and_release_worker_for_active_detail(
+    repository, fake_source, monkeypatch
+):
+    repository.upsert_stocks([Stock("300750", Market.SZ, "宁德时代")])
+    coordinator = RefreshCoordinator(worker_count=2)
+    await coordinator.start()
+    two_started = asyncio.Event()
+    started_codes: list[str] = []
+    completed = asyncio.Event()
+
+    async def controlled_fetch(code, start, end, period, adjustment):
+        started_codes.append(code)
+        if len(started_codes) == 2:
+            two_started.set()
+        if code == "300750":
+            completed.set()
+            return []
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(fake_source, "fetch_minute_bars", controlled_fetch)
+    service = BarService(
+        fake_source,
+        repository,
+        history_days=60,
+        coordinator=coordinator,
+        provider_timeout_seconds=0.01,
+    )
+    now = datetime(2026, 8, 4, 10, 31, tzinfo=TZ)
+    await service.request_refresh(
+        Market.SH,
+        "600519",
+        "1m",
+        "today",
+        "none",
+        now,
+        priority=RefreshPriority.HISTORY_BACKFILL,
+    )
+    await service.request_refresh(
+        Market.SZ,
+        "000001",
+        "1m",
+        "today",
+        "none",
+        now,
+        priority=RefreshPriority.HISTORY_BACKFILL,
+    )
+    await asyncio.wait_for(two_started.wait(), timeout=0.1)
+    await service.request_refresh(
+        Market.SZ,
+        "300750",
+        "1m",
+        "today",
+        "none",
+        now,
+        priority=RefreshPriority.ACTIVE_DETAIL,
+    )
+
+    await asyncio.wait_for(completed.wait(), timeout=0.1)
+    await asyncio.wait_for(coordinator.join(), timeout=0.1)
+    await coordinator.close()
+
+    assert started_codes == ["600519", "000001", "300750"]
+
+
 async def test_larger_minute_range_is_not_swallowed_by_running_today_refresh(
     repository, fake_source, monkeypatch
 ):

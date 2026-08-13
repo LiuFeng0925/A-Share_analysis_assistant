@@ -95,6 +95,7 @@ class BarService:
         range_recheck_seconds: float = 7 * 24 * 60 * 60,
         now_provider: Callable[[], datetime] | None = None,
         coordinator: RefreshCoordinator | None = None,
+        provider_timeout_seconds: float = 15.0,
     ) -> None:
         self.source = source
         self.repository = repository
@@ -104,8 +105,11 @@ class BarService:
             raise ValueError("K 线查询缓存上限必须大于零")
         if range_recheck_seconds <= 0:
             raise ValueError("K 线范围复查间隔必须大于零")
+        if provider_timeout_seconds <= 0:
+            raise ValueError("K 线上游调用超时必须大于零")
         self.query_cache_max_entries = query_cache_max_entries
         self.range_recheck_seconds = range_recheck_seconds
+        self.provider_timeout_seconds = provider_timeout_seconds
         self.now_provider = now_provider or (lambda: datetime.now(SHANGHAI))
         self._owns_coordinator = coordinator is None
         self.coordinator = coordinator or RefreshCoordinator(worker_count=2)
@@ -1024,7 +1028,14 @@ class BarService:
             getattr(self.source, "name", self.source.__class__.__name__)
         )
         try:
-            result = await operation(start, end)
+            try:
+                result = await asyncio.wait_for(
+                    operation(start, end), timeout=self.provider_timeout_seconds
+                )
+            except TimeoutError as error:
+                raise TimeoutError(
+                    f"K 线上游调用超过 {self.provider_timeout_seconds:g} 秒"
+                ) from error
         except asyncio.CancelledError:
             raise
         except Exception as error:

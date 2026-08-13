@@ -660,7 +660,7 @@ async def test_lifespan_rejects_truncated_default_stock_master(
         Stock("000001", Market.SZ, "平安银行"),
         Stock("000002", Market.SZ, "万  科Ａ"),
     ]
-    monkeypatch.setattr(main_module, "AkshareSource", lambda: fake_source)
+    monkeypatch.setattr(main_module, "AkshareSource", lambda **_kwargs: fake_source)
     set_fixed_now(monkeypatch, datetime(2026, 8, 4, 12, 0, tzinfo=TZ))
     app = main_module.create_app(database=repository.database)
 
