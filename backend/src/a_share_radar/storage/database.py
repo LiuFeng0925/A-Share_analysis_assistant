@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS indicator_macd_latest (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   calculated_at TIMESTAMPTZ NOT NULL,
   market_time TIMESTAMPTZ,
   diff DOUBLE,
@@ -163,13 +164,14 @@ CREATE TABLE IF NOT EXISTS indicator_macd_latest (
   status VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period)
+  PRIMARY KEY (market, code, period, adjustment)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_macd_series (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   bar_time TIMESTAMPTZ NOT NULL,
   diff DOUBLE,
   dea DOUBLE,
@@ -178,13 +180,14 @@ CREATE TABLE IF NOT EXISTS indicator_macd_series (
   zero_axis VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period, bar_time)
+  PRIMARY KEY (market, code, period, adjustment, bar_time)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_kdj_latest (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   calculated_at TIMESTAMPTZ NOT NULL,
   market_time TIMESTAMPTZ,
   k_value DOUBLE,
@@ -199,13 +202,14 @@ CREATE TABLE IF NOT EXISTS indicator_kdj_latest (
   status VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period)
+  PRIMARY KEY (market, code, period, adjustment)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_kdj_series (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   bar_time TIMESTAMPTZ NOT NULL,
   k_value DOUBLE,
   d_value DOUBLE,
@@ -215,13 +219,14 @@ CREATE TABLE IF NOT EXISTS indicator_kdj_series (
   current_zone VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period, bar_time)
+  PRIMARY KEY (market, code, period, adjustment, bar_time)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_psy_latest (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   calculated_at TIMESTAMPTZ NOT NULL,
   market_time TIMESTAMPTZ,
   value DOUBLE,
@@ -235,13 +240,14 @@ CREATE TABLE IF NOT EXISTS indicator_psy_latest (
   status VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period)
+  PRIMARY KEY (market, code, period, adjustment)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_psy_series (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   bar_time TIMESTAMPTZ NOT NULL,
   value DOUBLE,
   ma_value DOUBLE,
@@ -250,13 +256,14 @@ CREATE TABLE IF NOT EXISTS indicator_psy_series (
   ma_signal_type VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period, bar_time)
+  PRIMARY KEY (market, code, period, adjustment, bar_time)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_dmi_latest (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   calculated_at TIMESTAMPTZ NOT NULL,
   market_time TIMESTAMPTZ,
   pdi DOUBLE,
@@ -266,13 +273,14 @@ CREATE TABLE IF NOT EXISTS indicator_dmi_latest (
   status VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period)
+  PRIMARY KEY (market, code, period, adjustment)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_dmi_series (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   bar_time TIMESTAMPTZ NOT NULL,
   pdi DOUBLE,
   mdi DOUBLE,
@@ -280,13 +288,14 @@ CREATE TABLE IF NOT EXISTS indicator_dmi_series (
   adxr DOUBLE,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period, bar_time)
+  PRIMARY KEY (market, code, period, adjustment, bar_time)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_boll_latest (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   calculated_at TIMESTAMPTZ NOT NULL,
   market_time TIMESTAMPTZ,
   middle DOUBLE,
@@ -300,13 +309,14 @@ CREATE TABLE IF NOT EXISTS indicator_boll_latest (
   status VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period)
+  PRIMARY KEY (market, code, period, adjustment)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_boll_series (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   bar_time TIMESTAMPTZ NOT NULL,
   middle DOUBLE NOT NULL,
   upper DOUBLE NOT NULL,
@@ -318,26 +328,28 @@ CREATE TABLE IF NOT EXISTS indicator_boll_series (
   run_state VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period, bar_time)
+  PRIMARY KEY (market, code, period, adjustment, bar_time)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_boll_tag (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   tag_type VARCHAR NOT NULL,
   tag_time TIMESTAMPTZ NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   recent_days INTEGER,
   calculated_at TIMESTAMPTZ NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period, tag_type, tag_time)
+  PRIMARY KEY (market, code, period, adjustment, tag_type, tag_time)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_bbiboll_latest (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   calculated_at TIMESTAMPTZ NOT NULL,
   market_time TIMESTAMPTZ,
   middle DOUBLE,
@@ -353,13 +365,14 @@ CREATE TABLE IF NOT EXISTS indicator_bbiboll_latest (
   status VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period)
+  PRIMARY KEY (market, code, period, adjustment)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_bbiboll_series (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   bar_time TIMESTAMPTZ NOT NULL,
   middle DOUBLE NOT NULL,
   upper DOUBLE NOT NULL,
@@ -373,26 +386,28 @@ CREATE TABLE IF NOT EXISTS indicator_bbiboll_series (
   structure VARCHAR NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period, bar_time)
+  PRIMARY KEY (market, code, period, adjustment, bar_time)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_bbiboll_tag (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   tag_type VARCHAR NOT NULL,
   tag_time TIMESTAMPTZ NOT NULL,
   is_intraday BOOLEAN NOT NULL,
   recent_days INTEGER,
   calculated_at TIMESTAMPTZ NOT NULL,
   quality VARCHAR NOT NULL,
-  PRIMARY KEY (market, code, period, tag_type, tag_time)
+  PRIMARY KEY (market, code, period, adjustment, tag_type, tag_time)
 );
 
 CREATE TABLE IF NOT EXISTS indicator_macd_divergence (
   market VARCHAR NOT NULL,
   code VARCHAR NOT NULL,
   period VARCHAR NOT NULL,
+  adjustment VARCHAR NOT NULL,
   direction VARCHAR NOT NULL,
   status VARCHAR NOT NULL,
   anchor_one_time TIMESTAMPTZ NOT NULL,
@@ -414,7 +429,7 @@ CREATE TABLE IF NOT EXISTS indicator_macd_divergence (
   corresponding_signal VARCHAR NOT NULL,
   corresponding_signal_time TIMESTAMPTZ,
   recent_days INTEGER NOT NULL,
-  PRIMARY KEY (market, code, period, direction, detected_at)
+  PRIMARY KEY (market, code, period, adjustment, direction, detected_at)
 );
 """
 
@@ -546,6 +561,24 @@ MIGRATION_SQL = (
     ),
 )
 
+_ADJUSTMENT_SCOPED_INDICATOR_TABLES = (
+    "indicator_macd_latest",
+    "indicator_macd_series",
+    "indicator_macd_divergence",
+    "indicator_kdj_latest",
+    "indicator_kdj_series",
+    "indicator_psy_latest",
+    "indicator_psy_series",
+    "indicator_dmi_latest",
+    "indicator_dmi_series",
+    "indicator_boll_latest",
+    "indicator_boll_series",
+    "indicator_boll_tag",
+    "indicator_bbiboll_latest",
+    "indicator_bbiboll_series",
+    "indicator_bbiboll_tag",
+)
+
 
 class Database:
     def __init__(self, path: Path):
@@ -559,6 +592,101 @@ class Database:
             self.connection.execute(SCHEMA_SQL)
             for statement in MIGRATION_SQL:
                 self.connection.execute(statement)
+            self.connection.execute("BEGIN TRANSACTION")
+            try:
+                self.connection.execute(
+                    "DROP INDEX IF EXISTS indicator_macd_divergence_filter"
+                )
+                legacy_tables = self._rename_legacy_indicator_tables()
+                if legacy_tables:
+                    self.connection.execute(SCHEMA_SQL)
+                    self._copy_legacy_indicator_tables(legacy_tables)
+                self.connection.execute(
+                    "CREATE INDEX indicator_macd_divergence_filter "
+                    "ON indicator_macd_divergence "
+                    "(market, code, period, adjustment, direction, status, is_valid, recent_days)"
+                )
+                self.connection.execute("COMMIT")
+            except Exception:
+                self.connection.execute("ROLLBACK")
+                raise
+
+    def _rename_legacy_indicator_tables(self) -> list[tuple[str, str]]:
+        legacy_tables: list[tuple[str, str]] = []
+        for table in _ADJUSTMENT_SCOPED_INDICATOR_TABLES:
+            exists = self.connection.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_name = ?",
+                (table,),
+            ).fetchone()
+            if exists is None:
+                continue
+            columns = {
+                row[1]
+                for row in self.connection.execute(
+                    f"PRAGMA table_info('{table}')"
+                ).fetchall()
+            }
+            if "adjustment" in columns:
+                continue
+            legacy = f"{table}__before_adjustment"
+            self.connection.execute(f'ALTER TABLE "{table}" RENAME TO "{legacy}"')
+            legacy_tables.append((table, legacy))
+        return legacy_tables
+
+    def _copy_legacy_indicator_tables(
+        self, legacy_tables: list[tuple[str, str]]
+    ) -> None:
+        for table, legacy in legacy_tables:
+            legacy_columns = {
+                row[1]
+                for row in self.connection.execute(
+                    f"PRAGMA table_info('{legacy}')"
+                ).fetchall()
+            }
+            target_columns = self.connection.execute(
+                f"PRAGMA table_info('{table}')"
+            ).fetchall()
+            column_names = [row[1] for row in target_columns]
+            expressions = [
+                (
+                    f'"{name}"'
+                    if name in legacy_columns
+                    else "'qfq'"
+                    if name == "adjustment"
+                    else self._migration_default_expression(name, data_type)
+                )
+                for _, name, data_type, *_ in target_columns
+            ]
+            self.connection.execute(
+                f'INSERT INTO "{table}" ({", ".join(column_names)}) '
+                f'SELECT {", ".join(expressions)} FROM "{legacy}"'
+            )
+            self.connection.execute(f'DROP TABLE "{legacy}"')
+    @staticmethod
+    def _migration_default_expression(name: str, data_type: str) -> str:
+        text_defaults = {
+            "signal_type": "none",
+            "recent_signal_label": "暂无",
+            "zero_axis": "unknown",
+            "status": "insufficient",
+            "zone": "unknown",
+            "ma_signal_type": "none",
+            "signal_zone": "unknown",
+            "current_zone": "unknown",
+            "position": "unknown",
+            "volatility": "unknown",
+            "run_state": "unknown",
+            "middle_direction": "unknown",
+            "structure": "unknown",
+            "quality": "insufficient",
+        }
+        if name in text_defaults:
+            return f"'{text_defaults[name]}'"
+        if data_type == "BOOLEAN":
+            return "FALSE"
+        if any(token in data_type for token in ("INT", "DOUBLE", "DECIMAL", "FLOAT")):
+            return "0"
+        return "NULL"
 
     def close(self) -> None:
         with self.lock:

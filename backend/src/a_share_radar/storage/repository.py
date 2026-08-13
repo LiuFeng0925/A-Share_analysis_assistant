@@ -257,6 +257,7 @@ _QUOTE_COLUMNS = """
       WHERE d.market = s.market
         AND d.code = s.code
         AND d.period = '1d'
+        AND d.adjustment = 'qfq'
         AND d.is_valid = TRUE
     ),
     boll.position, boll.volatility, boll.run_state, boll.quality,
@@ -264,6 +265,7 @@ _QUOTE_COLUMNS = """
       SELECT string_agg(DISTINCT bt.tag_type, ',' ORDER BY bt.tag_type)
       FROM indicator_boll_tag bt
       WHERE bt.market = s.market AND bt.code = s.code AND bt.period = '1d'
+        AND bt.adjustment = 'qfq'
         AND bt.quality NOT IN ('error', 'insufficient')
         AND bt.recent_days BETWEEN 0 AND 4
     ),
@@ -273,6 +275,7 @@ _QUOTE_COLUMNS = """
       SELECT string_agg(DISTINCT bbt.tag_type, ',' ORDER BY bbt.tag_type)
       FROM indicator_bbiboll_tag bbt
       WHERE bbt.market = s.market AND bbt.code = s.code AND bbt.period = '1d'
+        AND bbt.adjustment = 'qfq'
         AND bbt.quality NOT IN ('error', 'insufficient')
         AND bbt.recent_days BETWEEN 0 AND 4
     )
@@ -280,22 +283,27 @@ _QUOTE_COLUMNS = """
 _MACD_JOIN = """
     LEFT JOIN indicator_macd_latest m
       ON m.market = s.market AND m.code = s.code AND m.period = '1d'
+      AND m.adjustment = 'qfq'
 """
 _KDJ_JOIN = """
     LEFT JOIN indicator_kdj_latest kdj
       ON kdj.market = s.market AND kdj.code = s.code AND kdj.period = '1d'
+      AND kdj.adjustment = 'qfq'
 """
 _PSY_JOIN = """
     LEFT JOIN indicator_psy_latest psy
       ON psy.market = s.market AND psy.code = s.code AND psy.period = '1d'
+      AND psy.adjustment = 'qfq'
 """
 _BOLL_JOIN = """
     LEFT JOIN indicator_boll_latest boll
       ON boll.market = s.market AND boll.code = s.code AND boll.period = '1d'
+      AND boll.adjustment = 'qfq'
 """
 _BBIBOLL_JOIN = """
     LEFT JOIN indicator_bbiboll_latest bbiboll
       ON bbiboll.market = s.market AND bbiboll.code = s.code AND bbiboll.period = '1d'
+      AND bbiboll.adjustment = 'qfq'
 """
 _KDJ_RECENT_WINDOWS = {"today": 0, "3d": 2, "5d": 4}
 _PSY_RECENT_WINDOWS = _KDJ_RECENT_WINDOWS
@@ -1205,12 +1213,12 @@ class MarketRepository:
                     snapshot = None
                 else:
                     snapshot = IndicatorBundleSnapshot(
-                        macd=self.get_macd(key.market, key.code, key.period),
-                        kdj=self.get_kdj(key.market, key.code, key.period),
-                        boll=self.get_boll(key.market, key.code, key.period),
-                        bbiboll=self.get_bbiboll(key.market, key.code, key.period),
-                        psy=self.get_psy(key.market, key.code, key.period),
-                        dmi=self.get_dmi(key.market, key.code, key.period),
+                        macd=self.get_macd(key.market, key.code, key.period, key.adjustment),
+                        kdj=self.get_kdj(key.market, key.code, key.period, key.adjustment),
+                        boll=self.get_boll(key.market, key.code, key.period, key.adjustment),
+                        bbiboll=self.get_bbiboll(key.market, key.code, key.period, key.adjustment),
+                        psy=self.get_psy(key.market, key.code, key.period, key.adjustment),
+                        dmi=self.get_dmi(key.market, key.code, key.period, key.adjustment),
                         state=state,
                     )
                 connection.execute("COMMIT")
@@ -1275,12 +1283,12 @@ class MarketRepository:
         with self.database.lock:
             connection = self.database.connection
             previous_calculations = {
-                "macd": self.get_macd(key.market, key.code, key.period),
-                "kdj": self.get_kdj(key.market, key.code, key.period),
-                "boll": self.get_boll(key.market, key.code, key.period),
-                "bbiboll": self.get_bbiboll(key.market, key.code, key.period),
-                "psy": self.get_psy(key.market, key.code, key.period),
-                "dmi": self.get_dmi(key.market, key.code, key.period),
+                "macd": self.get_macd(key.market, key.code, key.period, key.adjustment),
+                "kdj": self.get_kdj(key.market, key.code, key.period, key.adjustment),
+                "boll": self.get_boll(key.market, key.code, key.period, key.adjustment),
+                "bbiboll": self.get_bbiboll(key.market, key.code, key.period, key.adjustment),
+                "psy": self.get_psy(key.market, key.code, key.period, key.adjustment),
+                "dmi": self.get_dmi(key.market, key.code, key.period, key.adjustment),
             }
             content_changed = any(
                 successful_content[name]
@@ -1304,7 +1312,7 @@ class MarketRepository:
                         ),
                     )
                 for name, calculation in successful.items():
-                    getattr(self, f"upsert_{name}")(calculation)
+                    getattr(self, f"upsert_{name}")(calculation, key.adjustment)
                 previous_state = self._load_indicator_bundle_state(connection, key)
                 indicator_version = (
                     previous_state.indicator_version if previous_state is not None else 0
@@ -1787,6 +1795,7 @@ class MarketRepository:
                 "d.market = s.market",
                 "d.code = s.code",
                 "d.period = '1d'",
+                "d.adjustment = 'qfq'",
                 "d.is_valid = TRUE",
             ]
             if macd_divergences:
@@ -1828,6 +1837,7 @@ class MarketRepository:
                 "bt.market = s.market",
                 "bt.code = s.code",
                 "bt.period = '1d'",
+                "bt.adjustment = 'qfq'",
                 "bt.quality NOT IN ('error', 'insufficient')",
             ]
             if boll_tags:
@@ -1857,6 +1867,7 @@ class MarketRepository:
                 "bbt.market = s.market",
                 "bbt.code = s.code",
                 "bbt.period = '1d'",
+                "bbt.adjustment = 'qfq'",
                 "bbt.quality NOT IN ('error', 'insufficient')",
             ]
             if bbiboll_patterns:
@@ -2036,7 +2047,7 @@ class MarketRepository:
             snapshot_quality_status=None if latest_run is None else latest_run[2],
         )
 
-    def upsert_macd(self, calculation: MacdCalculation) -> None:
+    def upsert_macd(self, calculation: MacdCalculation, adjustment: str = "qfq") -> None:
         self._validate_macd_identity(calculation)
         summary = calculation.summary
         point_rows = [
@@ -2044,6 +2055,7 @@ class MarketRepository:
                 point.market.value,
                 point.code,
                 point.period,
+                adjustment,
                 point.bar_time,
                 point.diff,
                 point.dea,
@@ -2060,6 +2072,7 @@ class MarketRepository:
                 event.market.value,
                 event.code,
                 event.period,
+                adjustment,
                 event.direction.value,
                 event.status.value,
                 event.anchor_one_time,
@@ -2095,16 +2108,17 @@ class MarketRepository:
                 connection.execute(
                     """
                     INSERT OR REPLACE INTO indicator_macd_latest (
-                      market, code, period, calculated_at, market_time, diff,
+                      market, code, period, adjustment, calculated_at, market_time, diff,
                       dea, histogram, signal_type, signal_date,
                       recent_signal_days, recent_signal_label, zero_axis,
                       status, is_intraday, quality
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         summary.market.value,
                         summary.code,
                         summary.period,
+                        adjustment,
                         summary.calculated_at,
                         summary.market_time,
                         summary.diff,
@@ -2123,39 +2137,39 @@ class MarketRepository:
                 connection.execute(
                     """
                     DELETE FROM indicator_macd_series
-                    WHERE market = ? AND code = ? AND period = ?
+                    WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                     """,
-                    (summary.market.value, summary.code, summary.period),
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 if point_rows:
                     connection.executemany(
                         """
                         INSERT OR REPLACE INTO indicator_macd_series (
-                          market, code, period, bar_time, diff, dea, histogram,
+                          market, code, period, adjustment, bar_time, diff, dea, histogram,
                           signal_type, zero_axis, is_intraday, quality
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         point_rows,
                     )
                 connection.execute(
                     """
                     DELETE FROM indicator_macd_divergence
-                    WHERE market = ? AND code = ? AND period = ?
+                    WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                     """,
-                    (summary.market.value, summary.code, summary.period),
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 if divergence_rows:
                     connection.executemany(
                         """
                         INSERT INTO indicator_macd_divergence (
-                          market, code, period, direction, status,
+                          market, code, period, adjustment, direction, status,
                           anchor_one_time, anchor_one_price, anchor_one_diff,
                           anchor_two_time, anchor_two_price, anchor_two_diff,
                           pivot_time, pivot_price, pivot_diff, detected_at,
                           updated_at, calculated_at, quality,
                           confirmed_at, invalidated_at, is_valid,
                           corresponding_signal, corresponding_signal_time, recent_days
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         divergence_rows,
                     )
@@ -2166,7 +2180,10 @@ class MarketRepository:
                     connection.execute("ROLLBACK")
                 raise
 
-    def get_macd(self, market: Market, code: str, period: str = "1d") -> MacdCalculation | None:
+    def get_macd(
+        self, market: Market, code: str, period: str = "1d", adjustment: str | None = None
+    ) -> MacdCalculation | None:
+        adjustment = adjustment or ("none" if period == "1m" else "qfq")
         with self.database.lock:
             connection = self.database.connection
             summary_row = connection.execute(
@@ -2177,9 +2194,9 @@ class MarketRepository:
                        recent_signal_days, recent_signal_label, zero_axis,
                        status, is_intraday, quality
                 FROM indicator_macd_latest
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchone()
             if summary_row is None:
                 return None
@@ -2189,10 +2206,10 @@ class MarketRepository:
                        diff, dea, histogram, signal_type, zero_axis,
                        is_intraday, quality
                 FROM indicator_macd_series
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY bar_time ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
             divergence_rows = connection.execute(
                 """
@@ -2206,10 +2223,10 @@ class MarketRepository:
                        is_valid, corresponding_signal,
                        CAST(corresponding_signal_time AS VARCHAR), recent_days
                 FROM indicator_macd_divergence
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY detected_at ASC, direction ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
         summary = MacdSummary(
             market=Market(summary_row[0]),
@@ -2299,13 +2316,14 @@ class MarketRepository:
         ):
             raise ValueError("MACD 背离事件与摘要计算元数据不一致")
 
-    def upsert_kdj(self, calculation: KdjCalculation) -> None:
+    def upsert_kdj(self, calculation: KdjCalculation, adjustment: str = "qfq") -> None:
         summary = calculation.summary
         point_rows = [
             (
                 point.market.value,
                 point.code,
                 point.period,
+                adjustment,
                 point.bar_time,
                 point.k_value,
                 point.d_value,
@@ -2329,16 +2347,17 @@ class MarketRepository:
                 connection.execute(
                     """
                     INSERT OR REPLACE INTO indicator_kdj_latest (
-                      market, code, period, calculated_at, market_time,
+                      market, code, period, adjustment, calculated_at, market_time,
                       k_value, d_value, j_value, current_zone, signal_type,
                       signal_time, signal_zone, recent_signal_days,
                       recent_signal_label, status, is_intraday, quality
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         summary.market.value,
                         summary.code,
                         summary.period,
+                        adjustment,
                         summary.calculated_at,
                         summary.market_time,
                         summary.k_value,
@@ -2358,18 +2377,18 @@ class MarketRepository:
                 connection.execute(
                     """
                     DELETE FROM indicator_kdj_series
-                    WHERE market = ? AND code = ? AND period = ?
+                    WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                     """,
-                    (summary.market.value, summary.code, summary.period),
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 if point_rows:
                     connection.executemany(
                         """
                         INSERT INTO indicator_kdj_series (
-                          market, code, period, bar_time, k_value, d_value,
+                          market, code, period, adjustment, bar_time, k_value, d_value,
                           j_value, signal_type, signal_zone, current_zone,
                           is_intraday, quality
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         point_rows,
                     )
@@ -2380,7 +2399,10 @@ class MarketRepository:
                     connection.execute("ROLLBACK")
                 raise
 
-    def get_kdj(self, market: Market, code: str, period: str = "1d") -> KdjCalculation | None:
+    def get_kdj(
+        self, market: Market, code: str, period: str = "1d", adjustment: str | None = None
+    ) -> KdjCalculation | None:
+        adjustment = adjustment or ("none" if period == "1m" else "qfq")
         with self.database.lock:
             connection = self.database.connection
             summary_row = connection.execute(
@@ -2391,9 +2413,9 @@ class MarketRepository:
                        signal_zone, recent_signal_days, recent_signal_label,
                        status, is_intraday, quality
                 FROM indicator_kdj_latest
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchone()
             if summary_row is None:
                 return None
@@ -2403,10 +2425,10 @@ class MarketRepository:
                        k_value, d_value, j_value, signal_type, signal_zone,
                        current_zone, is_intraday, quality
                 FROM indicator_kdj_series
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY bar_time ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
         summary = KdjSummary(
             market=Market(summary_row[0]),
@@ -2450,13 +2472,14 @@ class MarketRepository:
         )
         return KdjCalculation(summary=summary, points=points)
 
-    def upsert_psy(self, calculation: PsyCalculation) -> None:
+    def upsert_psy(self, calculation: PsyCalculation, adjustment: str = "qfq") -> None:
         summary = calculation.summary
         point_rows = [
             (
                 point.market.value,
                 point.code,
                 point.period,
+                adjustment,
                 point.bar_time,
                 point.value,
                 point.ma_value,
@@ -2479,15 +2502,16 @@ class MarketRepository:
                 connection.execute(
                     """
                     INSERT OR REPLACE INTO indicator_psy_latest (
-                      market, code, period, calculated_at, market_time, value, ma_value,
+                      market, code, period, adjustment, calculated_at, market_time, value, ma_value,
                       zone, signal_type, ma_signal_type, signal_time, recent_signal_days,
                       recent_signal_label, status, is_intraday, quality
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         summary.market.value,
                         summary.code,
                         summary.period,
+                        adjustment,
                         summary.calculated_at,
                         summary.market_time,
                         summary.value,
@@ -2506,17 +2530,17 @@ class MarketRepository:
                 connection.execute(
                     """
                     DELETE FROM indicator_psy_series
-                    WHERE market = ? AND code = ? AND period = ?
+                    WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                     """,
-                    (summary.market.value, summary.code, summary.period),
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 if point_rows:
                     connection.executemany(
                         """
                         INSERT INTO indicator_psy_series (
-                          market, code, period, bar_time, value, ma_value, zone,
+                          market, code, period, adjustment, bar_time, value, ma_value, zone,
                           signal_type, ma_signal_type, is_intraday, quality
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         point_rows,
                     )
@@ -2527,7 +2551,10 @@ class MarketRepository:
                     connection.execute("ROLLBACK")
                 raise
 
-    def get_psy(self, market: Market, code: str, period: str = "1d") -> PsyCalculation | None:
+    def get_psy(
+        self, market: Market, code: str, period: str = "1d", adjustment: str | None = None
+    ) -> PsyCalculation | None:
+        adjustment = adjustment or ("none" if period == "1m" else "qfq")
         with self.database.lock:
             connection = self.database.connection
             summary_row = connection.execute(
@@ -2537,9 +2564,9 @@ class MarketRepository:
                        ma_signal_type, CAST(signal_time AS VARCHAR), recent_signal_days,
                        recent_signal_label, status, is_intraday, quality
                 FROM indicator_psy_latest
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchone()
             if summary_row is None:
                 return None
@@ -2548,10 +2575,10 @@ class MarketRepository:
                 SELECT market, code, period, CAST(bar_time AS VARCHAR),
                        value, ma_value, zone, signal_type, ma_signal_type, is_intraday, quality
                 FROM indicator_psy_series
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY bar_time ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
         summary = PsySummary(
             market=Market(summary_row[0]),
@@ -2593,13 +2620,14 @@ class MarketRepository:
         )
         return PsyCalculation(summary=summary, points=points)
 
-    def upsert_dmi(self, calculation: DmiCalculation) -> None:
+    def upsert_dmi(self, calculation: DmiCalculation, adjustment: str = "qfq") -> None:
         summary = calculation.summary
         point_rows = [
             (
                 point.market.value,
                 point.code,
                 point.period,
+                adjustment,
                 point.bar_time,
                 point.pdi,
                 point.mdi,
@@ -2621,14 +2649,15 @@ class MarketRepository:
                 connection.execute(
                     """
                     INSERT OR REPLACE INTO indicator_dmi_latest (
-                      market, code, period, calculated_at, market_time, pdi, mdi,
+                      market, code, period, adjustment, calculated_at, market_time, pdi, mdi,
                       adx, adxr, status, is_intraday, quality
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         summary.market.value,
                         summary.code,
                         summary.period,
+                        adjustment,
                         summary.calculated_at,
                         summary.market_time,
                         summary.pdi,
@@ -2643,17 +2672,17 @@ class MarketRepository:
                 connection.execute(
                     """
                     DELETE FROM indicator_dmi_series
-                    WHERE market = ? AND code = ? AND period = ?
+                    WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                     """,
-                    (summary.market.value, summary.code, summary.period),
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 if point_rows:
                     connection.executemany(
                         """
                         INSERT INTO indicator_dmi_series (
-                          market, code, period, bar_time, pdi, mdi, adx, adxr,
+                          market, code, period, adjustment, bar_time, pdi, mdi, adx, adxr,
                           is_intraday, quality
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         point_rows,
                     )
@@ -2664,7 +2693,10 @@ class MarketRepository:
                     connection.execute("ROLLBACK")
                 raise
 
-    def get_dmi(self, market: Market, code: str, period: str = "1d") -> DmiCalculation | None:
+    def get_dmi(
+        self, market: Market, code: str, period: str = "1d", adjustment: str | None = None
+    ) -> DmiCalculation | None:
+        adjustment = adjustment or ("none" if period == "1m" else "qfq")
         with self.database.lock:
             connection = self.database.connection
             summary_row = connection.execute(
@@ -2673,9 +2705,9 @@ class MarketRepository:
                        CAST(market_time AS VARCHAR), pdi, mdi, adx, adxr,
                        status, is_intraday, quality
                 FROM indicator_dmi_latest
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchone()
             if summary_row is None:
                 return None
@@ -2684,10 +2716,10 @@ class MarketRepository:
                 SELECT market, code, period, CAST(bar_time AS VARCHAR),
                        pdi, mdi, adx, adxr, is_intraday, quality
                 FROM indicator_dmi_series
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY bar_time ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
         summary = DmiSummary(
             market=Market(summary_row[0]),
@@ -2722,13 +2754,14 @@ class MarketRepository:
         )
         return DmiCalculation(summary=summary, points=points)
 
-    def upsert_boll(self, calculation: BollCalculation) -> None:
+    def upsert_boll(self, calculation: BollCalculation, adjustment: str = "qfq") -> None:
         summary = calculation.summary
         point_rows = [
             (
                 point.market.value,
                 point.code,
                 point.period,
+                adjustment,
                 point.bar_time,
                 point.middle,
                 point.upper,
@@ -2748,6 +2781,7 @@ class MarketRepository:
                 tag.market.value,
                 tag.code,
                 tag.period,
+                adjustment,
                 tag.tag_type.value,
                 tag.tag_time,
                 tag.is_intraday,
@@ -2768,15 +2802,16 @@ class MarketRepository:
                 connection.execute(
                     """
                     INSERT OR REPLACE INTO indicator_boll_latest (
-                      market, code, period, calculated_at, market_time,
+                      market, code, period, adjustment, calculated_at, market_time,
                       middle, upper, lower, bandwidth, percent_b,
                       position, volatility, run_state, status, is_intraday, quality
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         summary.market.value,
                         summary.code,
                         summary.period,
+                        adjustment,
                         summary.calculated_at,
                         summary.market_time,
                         summary.middle,
@@ -2793,21 +2828,21 @@ class MarketRepository:
                     ),
                 )
                 connection.execute(
-                    "DELETE FROM indicator_boll_series WHERE market = ? AND code = ? AND period = ?",
-                    (summary.market.value, summary.code, summary.period),
+                    "DELETE FROM indicator_boll_series WHERE market = ? AND code = ? AND period = ? AND adjustment = ?",
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 connection.execute(
-                    "DELETE FROM indicator_boll_tag WHERE market = ? AND code = ? AND period = ?",
-                    (summary.market.value, summary.code, summary.period),
+                    "DELETE FROM indicator_boll_tag WHERE market = ? AND code = ? AND period = ? AND adjustment = ?",
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 if point_rows:
                     connection.executemany(
                         """
                         INSERT INTO indicator_boll_series (
-                          market, code, period, bar_time, middle, upper, lower,
+                          market, code, period, adjustment, bar_time, middle, upper, lower,
                           bandwidth, percent_b, position, volatility, run_state,
                           is_intraday, quality
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         point_rows,
                     )
@@ -2815,9 +2850,9 @@ class MarketRepository:
                     connection.executemany(
                         """
                         INSERT INTO indicator_boll_tag (
-                          market, code, period, tag_type, tag_time, is_intraday,
+                          market, code, period, adjustment, tag_type, tag_time, is_intraday,
                           recent_days, calculated_at, quality
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         tag_rows,
                     )
@@ -2829,8 +2864,9 @@ class MarketRepository:
                 raise
 
     def get_boll(
-        self, market: Market, code: str, period: str = "1d"
+        self, market: Market, code: str, period: str = "1d", adjustment: str | None = None
     ) -> BollCalculation | None:
+        adjustment = adjustment or ("none" if period == "1m" else "qfq")
         with self.database.lock:
             connection = self.database.connection
             summary_row = connection.execute(
@@ -2840,9 +2876,9 @@ class MarketRepository:
                        bandwidth, percent_b, position, volatility, run_state,
                        status, is_intraday, quality
                 FROM indicator_boll_latest
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchone()
             if summary_row is None:
                 return None
@@ -2852,20 +2888,20 @@ class MarketRepository:
                        upper, lower, bandwidth, percent_b, position, volatility,
                        run_state, is_intraday, quality
                 FROM indicator_boll_series
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY bar_time ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
             tag_rows = connection.execute(
                 """
                 SELECT market, code, period, tag_type, CAST(tag_time AS VARCHAR),
                        is_intraday, recent_days, quality
                 FROM indicator_boll_tag
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY tag_time ASC, tag_type ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
         summary = BollSummary(
             market=Market(summary_row[0]),
@@ -2921,13 +2957,16 @@ class MarketRepository:
         )
         return BollCalculation(summary=summary, points=points, tags=tags)
 
-    def upsert_bbiboll(self, calculation: BbiBollCalculation) -> None:
+    def upsert_bbiboll(
+        self, calculation: BbiBollCalculation, adjustment: str = "qfq"
+    ) -> None:
         summary = calculation.summary
         point_rows = [
             (
                 point.market.value,
                 point.code,
                 point.period,
+                adjustment,
                 point.bar_time,
                 point.middle,
                 point.upper,
@@ -2949,6 +2988,7 @@ class MarketRepository:
                 tag.market.value,
                 tag.code,
                 tag.period,
+                adjustment,
                 tag.tag_type.value,
                 tag.tag_time,
                 tag.is_intraday,
@@ -2969,16 +3009,17 @@ class MarketRepository:
                 connection.execute(
                     """
                     INSERT OR REPLACE INTO indicator_bbiboll_latest (
-                      market, code, period, calculated_at, market_time,
+                      market, code, period, adjustment, calculated_at, market_time,
                       middle, upper, lower, bandwidth, percent_b,
                       position, volatility, run_state, middle_direction,
                       structure, status, is_intraday, quality
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         summary.market.value,
                         summary.code,
                         summary.period,
+                        adjustment,
                         summary.calculated_at,
                         summary.market_time,
                         summary.middle,
@@ -2997,21 +3038,21 @@ class MarketRepository:
                     ),
                 )
                 connection.execute(
-                    "DELETE FROM indicator_bbiboll_series WHERE market = ? AND code = ? AND period = ?",
-                    (summary.market.value, summary.code, summary.period),
+                    "DELETE FROM indicator_bbiboll_series WHERE market = ? AND code = ? AND period = ? AND adjustment = ?",
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 connection.execute(
-                    "DELETE FROM indicator_bbiboll_tag WHERE market = ? AND code = ? AND period = ?",
-                    (summary.market.value, summary.code, summary.period),
+                    "DELETE FROM indicator_bbiboll_tag WHERE market = ? AND code = ? AND period = ? AND adjustment = ?",
+                    (summary.market.value, summary.code, summary.period, adjustment),
                 )
                 if point_rows:
                     connection.executemany(
                         """
                         INSERT INTO indicator_bbiboll_series (
-                          market, code, period, bar_time, middle, upper, lower,
+                          market, code, period, adjustment, bar_time, middle, upper, lower,
                           bandwidth, percent_b, position, volatility, run_state,
                           middle_direction, structure, is_intraday, quality
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         point_rows,
                     )
@@ -3019,9 +3060,9 @@ class MarketRepository:
                     connection.executemany(
                         """
                         INSERT INTO indicator_bbiboll_tag (
-                          market, code, period, tag_type, tag_time, is_intraday,
+                          market, code, period, adjustment, tag_type, tag_time, is_intraday,
                           recent_days, calculated_at, quality
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         tag_rows,
                     )
@@ -3033,8 +3074,9 @@ class MarketRepository:
                 raise
 
     def get_bbiboll(
-        self, market: Market, code: str, period: str = "1d"
+        self, market: Market, code: str, period: str = "1d", adjustment: str | None = None
     ) -> BbiBollCalculation | None:
+        adjustment = adjustment or ("none" if period == "1m" else "qfq")
         with self.database.lock:
             connection = self.database.connection
             summary_row = connection.execute(
@@ -3044,9 +3086,9 @@ class MarketRepository:
                        bandwidth, percent_b, position, volatility, run_state,
                        middle_direction, structure, status, is_intraday, quality
                 FROM indicator_bbiboll_latest
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchone()
             if summary_row is None:
                 return None
@@ -3056,20 +3098,20 @@ class MarketRepository:
                        upper, lower, bandwidth, percent_b, position, volatility,
                        run_state, middle_direction, structure, is_intraday, quality
                 FROM indicator_bbiboll_series
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY bar_time ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
             tag_rows = connection.execute(
                 """
                 SELECT market, code, period, tag_type, CAST(tag_time AS VARCHAR),
                        is_intraday, recent_days, quality
                 FROM indicator_bbiboll_tag
-                WHERE market = ? AND code = ? AND period = ?
+                WHERE market = ? AND code = ? AND period = ? AND adjustment = ?
                 ORDER BY tag_time ASC, tag_type ASC
                 """,
-                (market.value, code, period),
+                (market.value, code, period, adjustment),
             ).fetchall()
         summary = BbiBollSummary(
             market=Market(summary_row[0]),

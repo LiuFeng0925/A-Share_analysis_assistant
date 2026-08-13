@@ -342,6 +342,69 @@ def test_commit_indicator_bundle_advances_source_without_version_for_metadata_on
     assert second.refresh_status is RefreshStatus.FRESH
 
 
+def test_indicator_bundle_is_isolated_by_adjustment(repository, fake_source):
+    base_bar = replace(fake_source.bar_rows[1], close_price=40.0)
+    qfq_bar = replace(base_bar, adjustment="qfq")
+    hfq_bar = replace(base_bar, adjustment="hfq", close_price=130.0)
+    qfq_key = BarSeriesKey(qfq_bar.market, qfq_bar.code, qfq_bar.period, "qfq")
+    hfq_key = BarSeriesKey(hfq_bar.market, hfq_bar.code, hfq_bar.period, "hfq")
+    qfq_calculations = _indicator_calculations([qfq_bar], qfq_bar.acquired_at)
+    hfq_calculations = _indicator_calculations([hfq_bar], hfq_bar.acquired_at)
+    qfq_calculations["macd"] = replace(
+        qfq_calculations["macd"],
+        summary=replace(qfq_calculations["macd"].summary, diff=40.0),
+    )
+    hfq_calculations["macd"] = replace(
+        hfq_calculations["macd"],
+        summary=replace(hfq_calculations["macd"].summary, diff=130.0),
+    )
+
+    repository.commit_bars(qfq_key, [qfq_bar], refreshed_at=qfq_bar.acquired_at)
+    repository.commit_indicator_bundle(
+        qfq_key,
+        source_bar_version=1,
+        calculated_at=qfq_bar.acquired_at,
+        **qfq_calculations,
+    )
+    repository.commit_bars(hfq_key, [hfq_bar], refreshed_at=hfq_bar.acquired_at)
+    repository.commit_indicator_bundle(
+        hfq_key,
+        source_bar_version=1,
+        calculated_at=hfq_bar.acquired_at,
+        **hfq_calculations,
+    )
+
+    qfq_snapshot = repository.get_indicator_bundle_snapshot(qfq_key)
+    hfq_snapshot = repository.get_indicator_bundle_snapshot(hfq_key)
+
+    assert qfq_snapshot is not None
+    assert hfq_snapshot is not None
+    assert qfq_snapshot.macd is not None
+    assert hfq_snapshot.macd is not None
+    assert qfq_snapshot.macd.summary.diff == 40.0
+    assert hfq_snapshot.macd.summary.diff == 130.0
+    assert qfq_snapshot.state.key == qfq_key
+    assert hfq_snapshot.state.key == hfq_key
+    assert qfq_snapshot.state.source_bar_version == 1
+    assert hfq_snapshot.state.source_bar_version == 1
+    assert (
+        qfq_snapshot.macd,
+        qfq_snapshot.kdj,
+        qfq_snapshot.boll,
+        qfq_snapshot.bbiboll,
+        qfq_snapshot.psy,
+        qfq_snapshot.dmi,
+    ) == tuple(qfq_calculations.values())
+    assert (
+        hfq_snapshot.macd,
+        hfq_snapshot.kdj,
+        hfq_snapshot.boll,
+        hfq_snapshot.bbiboll,
+        hfq_snapshot.psy,
+        hfq_snapshot.dmi,
+    ) == tuple(hfq_calculations.values())
+
+
 def test_partial_indicator_bundle_commit_keeps_failed_indicator_and_complete_source_version(
     repository, fake_source
 ):
@@ -545,3 +608,56 @@ def test_database_migration_versions_existing_bar_series_at_one(tmp_path, fake_s
     assert state == (1, RefreshStatus.FRESH.value)
     assert updated_version == 1
     assert nullable is True
+
+
+def test_database_migration_preserves_existing_indicator_rows_as_qfq(tmp_path):
+    database_path = tmp_path / "旧版指标.duckdb"
+    database = Database(database_path)
+    database.connection.execute("DROP TABLE indicator_macd_latest")
+    database.connection.execute(
+        """
+        CREATE TABLE indicator_macd_latest (
+          market VARCHAR NOT NULL, code VARCHAR NOT NULL, period VARCHAR NOT NULL,
+          calculated_at TIMESTAMPTZ NOT NULL, market_time TIMESTAMPTZ,
+          diff DOUBLE, dea DOUBLE, histogram DOUBLE, signal_type VARCHAR NOT NULL,
+          signal_date DATE, recent_signal_days INTEGER,
+          recent_signal_label VARCHAR NOT NULL, zero_axis VARCHAR NOT NULL,
+          status VARCHAR NOT NULL, is_intraday BOOLEAN NOT NULL,
+          quality VARCHAR NOT NULL, PRIMARY KEY (market, code, period)
+        )
+        """
+    )
+    database.connection.execute(
+        """
+        INSERT INTO indicator_macd_latest VALUES (
+          'SH', '600519', '1d', '2026-08-06 15:05:00+08:00',
+          '2026-08-06 15:00:00+08:00', 40, 30, 20, 'none', NULL, NULL,
+          '暂无', 'above', 'ready', FALSE, 'ok'
+        )
+        """
+    )
+    database.close()
+
+    migrated = Database(database_path)
+    migrated.close()
+    reopened = Database(database_path)
+    try:
+        rows = reopened.connection.execute(
+            """
+            SELECT adjustment, diff
+            FROM indicator_macd_latest
+            WHERE market = 'SH' AND code = '600519' AND period = '1d'
+            """
+        ).fetchall()
+        primary_key_columns = [
+            row[1]
+            for row in reopened.connection.execute(
+                "PRAGMA table_info('indicator_macd_latest')"
+            ).fetchall()
+            if row[5]
+        ]
+    finally:
+        reopened.close()
+
+    assert rows == [("qfq", 40.0)]
+    assert primary_key_columns == ["market", "code", "period", "adjustment"]
